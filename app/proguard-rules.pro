@@ -1,0 +1,4 @@
+-keepattributes *Annotation*
+-keep class com.noteflow.pad.model.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

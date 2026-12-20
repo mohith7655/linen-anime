@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "305205509172",
+    "project_id": "noteflow-pad-2026",
+    "storage_bucket": "noteflow-pad-2026.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:305205509172:android:f0d7684f31614395d45e61",
+        "android_client_info": {
+          "package_name": "com.noteflow.pad"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "305205509172-age321n530klc4kpmc9u0ir02f9jajrl.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.noteflow.pad",
+            "certificate_hash": "1cc50f9ee486af01686761fa474d6af515d84856"
+          }
+        },
+        {
+          "client_id": "305205509172-dd7pr643mim4c2mnr7gc1hkeifp7rifv.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC5pir4QAGVaoo7g48ynUgRrKrvyTvxPu4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "305205509172-dd7pr643mim4c2mnr7gc1hkeifp7rifv.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

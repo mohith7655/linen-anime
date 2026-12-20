@@ -1,0 +1,21 @@
+{
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json",
+    "database": "(default)",
+    "location": "asia-south1"
+  },
+  "auth": {
+    "providers": {
+      "anonymous": true,
+      "emailPassword": true,
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "Linen",
+        "authorizedRedirectUris": [
+          "https://noteflow-pad-2026.firebaseapp.com/__/auth/handler",
+          "https://noteflow-pad-2026.web.app/__/auth/handler"
+        ]
+      }
+    }
+  }
+}

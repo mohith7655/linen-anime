@@ -1,0 +1,467 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — NoteFlow Pad (noteflow-pad-2026)
+// ===============================================================
+//
+// Database: (default) — Cloud Firestore Standard edition, Spark free tier.
+// Auth providers: anonymous, emailPassword, googleSignIn.
+// Isolation model: Strictly per-user data tree under users/{uid}.
+//   Every read/write requires request.auth != null && request.auth.uid == uid.
+//   No public reads, no cross-user sharing, no role-based elevation, and no
+//   collection group queries.
+//
+// Design notes:
+//   - Timestamps are client-supplied epoch milliseconds (int) rather than
+//     Firestore Timestamp objects to support offline-first Android sync. They
+//     are bounded to [0, 4102444800000] (2100-01-01T00:00:00Z) to reject
+//     negative values and extreme integer overflow while tolerating clock skew
+//     and test fixtures.
+//   - Parent existence checks (exists()) are intentionally omitted on
+//     subcollections and notebookId references to preserve Spark free-tier read
+//     quotas and allow offline-first batch writes and flexible delete ordering.
+//     All subcollection paths remain strictly scoped by isOwner(uid).
+//   - driveSyncStatus allows transitions between any valid enum values because
+//     sync is driven by the single-owner client (retry, cancel, re-export,
+//     disconnect) without a server-side state machine.
+//   - payloadGzipBase64 is length-bounded (<= 900000) without regex matching to
+//     avoid RE2 CPU/memory limits and support standard/URL-safe base64 variants
+//     with or without line breaks while staying safely under Firestore's 1 MiB
+//     document size limit.
+//
+// Collection: users/{uid}
+// Document ID: Firebase Auth UID
+// Fields (PII present — strictly owner-only read/write/delete):
+//   - displayName: string | null (optional, <= 120)
+//   - email: string | null (optional, <= 200; empty or valid email format)
+//   - photoUrl: string | null (optional, <= 500; empty or http(s) URL)
+//   - driveFolderId: string | null (optional, <= 120)
+//   - autoDrivePdf: bool (required)
+//   - preferredFont: string (required, enum: 'caveat' | 'kalam' | 'patrick_hand' | 'dm_sans')
+//   - preferredLanguage: string (required, enum: 'en-US' | 'hi' | 'te')
+//   - pauseMs: int (required, 400..4000)
+//   - updatedAt: int (required, 0..4102444800000)
+//
+// Collection: users/{uid}/notebooks/{notebookId}
+// Document ID: notebookId (must match data.id, 1..120 chars)
+// Fields:
+//   - id: string (required, immutable, == notebookId, 1..120)
+//   - title: string (required, 1..120)
+//   - colorHex: string (required, <= 16; empty or hex color with optional # or 0x prefix)
+//   - coverStyle: string | null (optional, <= 32, enum: 'classic' | 'grid' | 'spine' | 'minimal' | 'corner' | 'diagonal')
+//   - coverIcon: string | null (optional, <= 32, enum: 'book' | 'pen' | 'school' | 'lightbulb' | 'work' | 'star' | 'science' | 'globe')
+//   - paperTemplate: string (required, enum: 'blank' | 'dotted' | 'lined' | 'grid')
+//   - paperColor: string (required, enum: 'white' | 'cream' | 'black')
+//   - createdAt: int (required, immutable, 0..4102444800000)
+//   - updatedAt: int (required, 0..4102444800000)
+//   - archived: bool (required)
+//
+// Collection: users/{uid}/notes/{noteId}
+// Document ID: noteId (must match data.id, 1..120 chars)
+// Fields:
+//   - id: string (required, immutable, == noteId, 1..120)
+//   - notebookId: string | null (optional, <= 120)
+//   - title: string (required, 0..160)
+//   - paperTemplate: string (required, enum: 'blank' | 'dotted' | 'lined' | 'grid')
+//   - paperColor: string (required, enum: 'white' | 'cream' | 'black')
+//   - aspectRatio: string (required, enum: 'unlimited' | 'a4' | 'a4_land' | 'a5' | 'a5_land' | 'letter' | 'letter_land' | 'tablet_16_10' | 'note_4_3' | 'square')
+//   - pageCount: int (required, 1..500)
+//   - previewText: string (required, <= 400)
+//   - autoBeautify: bool (required)
+//   - driveFileId: string | null (optional, <= 120)
+//   - drivePdfUpdatedAt: int | null (optional, 0..4102444800000)
+//   - driveSyncStatus: string (required, enum: 'idle' | 'pending' | 'synced' | 'error')
+//   - createdAt: int (required, immutable, 0..4102444800000)
+//   - updatedAt: int (required, 0..4102444800000)
+//   - archived: bool (required)
+//
+// Collection: users/{uid}/notes/{noteId}/pages/{pageId}
+// Document ID: pageId (must match data.id, 1..120 chars)
+// Fields:
+//   - id: string (required, immutable, == pageId, 1..120)
+//   - index: int (required, 0..500)
+//   - paperTemplate: string (required, enum: 'blank' | 'dotted' | 'lined' | 'grid')
+//   - paperColor: string (required, enum: 'white' | 'cream' | 'black')
+//   - payloadGzipBase64: string (required, <= 900000)
+//   - strokeCount: int (required, 0..50000)
+//   - textCount: int (required, 0..10000)
+//   - updatedAt: int (required, 0..4102444800000)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request is from an authenticated user (anonymous, email/password, or Google)
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path scoped by userId
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Defense-in-depth: if a 'uid' field is ever present on create, it must match auth.uid
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == request.auth.uid;
+    }
+
+    // Defense-in-depth: if a 'uid' field is ever present on update, it must remain unchanged
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == resource.data.uid;
+    }
+
+    // Ensure all required keys exist on the resulting document
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Ensure no extraneous keys exist on the resulting document
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Ensure listed immutable fields are not modified, added, or removed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate required string type and length bounds
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate optional or nullable string with upper length bound
+    function isValidOptionalNullableString(data, field, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // Validate URL format (http/https only; prevents javascript:, data:, file: URIs)
+    function isValidUrl(url) {
+      return url is string &&
+             (url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    // Validate optional or nullable URL (length checked before regex to avoid ReDoS/CPU spikes)
+    function isValidOptionalNullableUrl(data, field, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string &&
+              data[field].size() <= maxLen &&
+              (data[field].size() == 0 || isValidUrl(data[field])));
+    }
+
+    // Validate email format
+    function isValidEmail(email) {
+      return email is string &&
+             email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    // Validate optional or nullable email (length checked before regex)
+    function isValidOptionalNullableEmail(data, field, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string &&
+              data[field].size() <= maxLen &&
+              (data[field].size() == 0 || isValidEmail(data[field])));
+    }
+
+    // Validate hex color string (allows empty string or #/0x-prefixed 3..8 hex digits)
+    function isValidColorHex(val) {
+      return val is string &&
+             val.size() <= 16 &&
+             (val.size() == 0 || val.matches('^(#|0x)?[0-9a-fA-F]{3,8}$'));
+    }
+
+    // Validate strict integer within inclusive [minVal, maxVal] range
+    function isValidIntRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    // Validate epoch milliseconds integer within [0, 2100-01-01T00:00:00Z]
+    function isValidEpochMillis(val) {
+      return isValidIntRange(val, 0, 4102444800000);
+    }
+
+    // Validate optional or nullable epoch milliseconds integer
+    function isValidOptionalNullableEpochMillis(data, field) {
+      return !(field in data) ||
+             data[field] == null ||
+             isValidEpochMillis(data[field]);
+    }
+
+    // Validate document id field matches path wildcard and stays within length bounds
+    function isValidDocId(val, expectedId) {
+      return isValidString(val, 1, 120) && val == expectedId;
+    }
+
+    // Enum validators
+    function isValidFont(val) {
+      return val is string && val in ['caveat', 'kalam', 'patrick_hand', 'dm_sans'];
+    }
+
+    function isValidLanguage(val) {
+      return val is string && val in ['en-US', 'hi', 'te'];
+    }
+
+    function isValidPaperTemplate(val) {
+      return val is string && val in ['blank', 'dotted', 'lined', 'grid'];
+    }
+
+    function isValidPaperColor(val) {
+      return val is string && val in ['white', 'cream', 'black'];
+    }
+
+    function isValidAspectRatio(val) {
+      return val is string &&
+             val in [
+               'unlimited',
+               'a4',
+               'a4_land',
+               'a5',
+               'a5_land',
+               'letter',
+               'letter_land',
+               'tablet_16_10',
+               'note_4_3',
+               'square'
+             ];
+    }
+
+    function isValidDriveSyncStatus(val) {
+      return val is string && val in ['idle', 'pending', 'synced', 'error'];
+    }
+
+    function isValidOptionalNullableCoverStyle(data, field) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string &&
+              data[field].size() <= 32 &&
+              data[field] in ['classic', 'grid', 'spine', 'minimal', 'corner', 'diagonal']);
+    }
+
+    function isValidOptionalNullableCoverIcon(data, field) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string &&
+              data[field].size() <= 32 &&
+              data[field] in ['book', 'pen', 'school', 'lightbulb', 'work', 'star', 'science', 'globe']);
+    }
+
+    // ===============================================================
+    // Domain Validators (invoked on BOTH create and update)
+    // ===============================================================
+
+    function isValidUser(data) {
+      let allowedKeys = [
+        'displayName',
+        'email',
+        'photoUrl',
+        'driveFolderId',
+        'autoDrivePdf',
+        'preferredFont',
+        'preferredLanguage',
+        'pauseMs',
+        'updatedAt'
+      ];
+      let requiredKeys = [
+        'autoDrivePdf',
+        'preferredFont',
+        'preferredLanguage',
+        'pauseMs',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, allowedKeys) &&
+             hasRequiredFields(data, requiredKeys) &&
+             isValidOptionalNullableString(data, 'displayName', 120) &&
+             isValidOptionalNullableEmail(data, 'email', 200) &&
+             isValidOptionalNullableUrl(data, 'photoUrl', 500) &&
+             isValidOptionalNullableString(data, 'driveFolderId', 120) &&
+             data.autoDrivePdf is bool &&
+             isValidFont(data.preferredFont) &&
+             isValidLanguage(data.preferredLanguage) &&
+             isValidIntRange(data.pauseMs, 400, 4000) &&
+             isValidEpochMillis(data.updatedAt);
+    }
+
+    function isValidNotebook(data, notebookId) {
+      let allowedKeys = [
+        'id',
+        'title',
+        'colorHex',
+        'coverStyle',
+        'coverIcon',
+        'paperTemplate',
+        'paperColor',
+        'createdAt',
+        'updatedAt',
+        'archived'
+      ];
+      let requiredKeys = [
+        'id',
+        'title',
+        'colorHex',
+        'paperTemplate',
+        'paperColor',
+        'createdAt',
+        'updatedAt',
+        'archived'
+      ];
+      return hasOnlyAllowedFields(data, allowedKeys) &&
+             hasRequiredFields(data, requiredKeys) &&
+             isValidDocId(data.id, notebookId) &&
+             isValidString(data.title, 1, 120) &&
+             isValidColorHex(data.colorHex) &&
+             isValidOptionalNullableCoverStyle(data, 'coverStyle') &&
+             isValidOptionalNullableCoverIcon(data, 'coverIcon') &&
+             isValidPaperTemplate(data.paperTemplate) &&
+             isValidPaperColor(data.paperColor) &&
+             isValidEpochMillis(data.createdAt) &&
+             isValidEpochMillis(data.updatedAt) &&
+             data.archived is bool;
+    }
+
+    function isValidNote(data, noteId) {
+      let allowedKeys = [
+        'id',
+        'notebookId',
+        'title',
+        'paperTemplate',
+        'paperColor',
+        'aspectRatio',
+        'pageCount',
+        'previewText',
+        'autoBeautify',
+        'driveFileId',
+        'drivePdfUpdatedAt',
+        'driveSyncStatus',
+        'createdAt',
+        'updatedAt',
+        'archived'
+      ];
+      let requiredKeys = [
+        'id',
+        'title',
+        'paperTemplate',
+        'paperColor',
+        'aspectRatio',
+        'pageCount',
+        'previewText',
+        'autoBeautify',
+        'driveSyncStatus',
+        'createdAt',
+        'updatedAt',
+        'archived'
+      ];
+      return hasOnlyAllowedFields(data, allowedKeys) &&
+             hasRequiredFields(data, requiredKeys) &&
+             isValidDocId(data.id, noteId) &&
+             isValidOptionalNullableString(data, 'notebookId', 120) &&
+             isValidString(data.title, 0, 160) &&
+             isValidPaperTemplate(data.paperTemplate) &&
+             isValidPaperColor(data.paperColor) &&
+             isValidAspectRatio(data.aspectRatio) &&
+             isValidIntRange(data.pageCount, 1, 500) &&
+             isValidString(data.previewText, 0, 400) &&
+             data.autoBeautify is bool &&
+             isValidOptionalNullableString(data, 'driveFileId', 120) &&
+             isValidOptionalNullableEpochMillis(data, 'drivePdfUpdatedAt') &&
+             isValidDriveSyncStatus(data.driveSyncStatus) &&
+             isValidEpochMillis(data.createdAt) &&
+             isValidEpochMillis(data.updatedAt) &&
+             data.archived is bool;
+    }
+
+    function isValidPage(data, pageId) {
+      let allowedKeys = [
+        'id',
+        'index',
+        'paperTemplate',
+        'paperColor',
+        'payloadGzipBase64',
+        'strokeCount',
+        'textCount',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, allowedKeys) &&
+             hasRequiredFields(data, allowedKeys) &&
+             isValidDocId(data.id, pageId) &&
+             isValidIntRange(data.index, 0, 500) &&
+             isValidPaperTemplate(data.paperTemplate) &&
+             isValidPaperColor(data.paperColor) &&
+             isValidString(data.payloadGzipBase64, 0, 900000) &&
+             isValidIntRange(data.strokeCount, 0, 50000) &&
+             isValidIntRange(data.textCount, 0, 10000) &&
+             isValidEpochMillis(data.updatedAt);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // User profile & settings (contains PII such as email — strictly owner-only)
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) &&
+                       uidUnchanged() &&
+                       isValidUser(request.resource.data);
+      allow update: if isOwner(uid) &&
+                       uidNotModified() &&
+                       isValidUser(request.resource.data);
+      allow delete: if isOwner(uid);
+
+      // User's notebooks
+      match /notebooks/{notebookId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+                         uidUnchanged() &&
+                         isValidNotebook(request.resource.data, notebookId);
+        allow update: if isOwner(uid) &&
+                         uidNotModified() &&
+                         areImmutableFieldsUnchanged(['id', 'createdAt']) &&
+                         isValidNotebook(request.resource.data, notebookId);
+        allow delete: if isOwner(uid);
+      }
+
+      // User's notes
+      match /notes/{noteId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+                         uidUnchanged() &&
+                         isValidNote(request.resource.data, noteId);
+        allow update: if isOwner(uid) &&
+                         uidNotModified() &&
+                         areImmutableFieldsUnchanged(['id', 'createdAt']) &&
+                         isValidNote(request.resource.data, noteId);
+        allow delete: if isOwner(uid);
+
+        // User's note pages (compressed stroke/text canvas payload)
+        match /pages/{pageId} {
+          allow read: if isOwner(uid);
+          allow create: if isOwner(uid) &&
+                           uidUnchanged() &&
+                           isValidPage(request.resource.data, pageId);
+          allow update: if isOwner(uid) &&
+                           uidNotModified() &&
+                           areImmutableFieldsUnchanged(['id']) &&
+                           isValidPage(request.resource.data, pageId);
+          allow delete: if isOwner(uid);
+        }
+      }
+    }
+
+    // Default deny for all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

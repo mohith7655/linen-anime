@@ -1,0 +1,40 @@
+# Built application files
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Gradle & Kotlin caches
+.gradle/
+.kotlin/
+build/
+app/build/
+release/
+
+# Local SDK & machine config
+local.properties
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Signing keys & secrets (NEVER commit)
+*.jks
+*.keystore
+keystore.properties
+.env
+.env.*
+*-service-account*.json
+serviceAccountKey.json
+
+# Firebase CLI local logs
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
+
+# OS junk
+.DS_Store
+Thumbs.db
