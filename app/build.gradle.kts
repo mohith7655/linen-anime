@@ -22,10 +22,11 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.noteflow.pad"
+        // Linen Anime is a separate app. No variant built here can update an installed Linen (com.noteflow.pad).
+        applicationId = "com.noteflow.pad.anime"
         minSdk = 26
         targetSdk = 35
-        versionCode = 22
+        versionCode = 36
         versionName = "2.8.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -64,7 +65,16 @@ android {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
+        create("preview") {
+            initWith(getByName("debug"))
+            // Android compiles an app in advance only if it cannot be debugged. It starts and draws faster then.
+            isDebuggable = false
+            signingConfig = signingConfigs.getByName("debug")
+            versionNameSuffix = "-anime.16"
+            matchingFallbacks += "debug"
+        }
     }
+    if (providers.gradleProperty("testPreview").isPresent) testBuildType = "preview"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -94,6 +104,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     implementation("androidx.core:core-ktx:1.17.0")
+    implementation("androidx.input:input-motionprediction:1.0.1")
     implementation("androidx.activity:activity-compose:1.12.4")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.4")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
@@ -123,6 +134,7 @@ dependencies {
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 
+    testImplementation("junit:junit:4.13.2")
     androidTestImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test:core:1.7.0")

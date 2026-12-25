@@ -18,7 +18,7 @@ enum class EditorTool(
     HIGHLIGHTER("Highlighter", defaultWidth = 22f, defaultAlpha = 0.34f),
     BRUSH("Brush", defaultWidth = 8.5f),
     RAINBOW("Glow", defaultWidth = 5.2f),
-    AI_PEN("AI Pen", defaultWidth = 3.2f),
+    AI_PEN("Rainbow pen", defaultWidth = 3.2f),
     FINELINER("Fineliner", defaultWidth = 1.9f),
     ERASER("Eraser", defaultWidth = 24f, isDrawingTool = false),
     LASSO("Select", defaultWidth = 1f, isDrawingTool = false),
@@ -39,6 +39,10 @@ data class RulerState(
     val angleDeg: Float = 0f,
     val length: Float = 960f,
     val halfThickness: Float = 54f,
+    /** The length it goes back to when it reaches across the screen and one of its ends is tapped. */
+    val shortLength: Float = 960f,
+    /** Where its scale begins, along the ruler from its middle. The marks keep their place on the paper while an end is pulled. */
+    val scaleOrigin: Float = 0f,
 )
 
 data class CanvasClipboard(
@@ -77,7 +81,6 @@ enum class AspectRatioOption(
     val pageHeight: Float,
     val isLandscape: Boolean = false,
 ) {
-    UNLIMITED("unlimited", "Default (Vertical)", 1280f, 1600f),
     A4("a4", "A4 Portrait", 1240f, 1754f),
     A4_LAND("a4_land", "A4 Landscape", 1754f, 1240f, isLandscape = true),
     A5("a5", "A5 Portrait", 1050f, 1485f),
@@ -86,31 +89,65 @@ enum class AspectRatioOption(
     LETTER_LAND("letter_land", "Letter Landscape", 1650f, 1275f, isLandscape = true),
     TABLET_16_10("tablet_16_10", "16:10 Landscape", 1600f, 1000f, isLandscape = true),
     NOTE_4_3("note_4_3", "4:3 Landscape", 1440f, 1080f, isLandscape = true),
-    SQUARE("square", "Square", 1280f, 1280f);
+    SQUARE("square", "Square", 1280f, 1280f),
+    /** Legacy alias kept only for backwards-compatible deserialization; hidden from pickers and mapped to A4 in fromId(). */
+    UNLIMITED("unlimited", "A4 Portrait", 1240f, 1754f);
 
     companion object {
-        fun fromId(id: String?): AspectRatioOption = entries.firstOrNull { it.id == id } ?: UNLIMITED
+        val selectableOptions: List<AspectRatioOption>
+            get() = entries.filter { it != UNLIMITED }
+
+        fun fromId(id: String?): AspectRatioOption =
+            if (id.isNullOrBlank() || id == UNLIMITED.id) A4
+            else entries.firstOrNull { it.id == id } ?: A4
     }
 }
 
-enum class BeautifyFont(val id: String, val label: String, val sample: String) {
-    CAVEAT("caveat", "Cursive Flow", "Smooth notes"),
-    KALAM("kalam", "Hand Print", "Clean study"),
-    PATRICK_HAND("patrick_hand", "Neat Marker", "Clear titles"),
-    DM_SANS("dm_sans", "Modern Sans", "Typed crisp");
+enum class BeautifyFont(
+    val id: String,
+    val label: String,
+    /** Some faces look larger than others at the same size. Lists of fonts even that out. */
+    val fit: Float = 1f,
+    /** A font that is no longer offered keeps rendering in notes that already use it. */
+    val offered: Boolean = true,
+) {
+    CAVEAT("caveat", "Caveat"),
+    PATRICK_HAND("patrick_hand", "Patrick Hand"),
+    DANCING_SCRIPT("dancing_script", "Dancing Script"),
+    DM_SANS("dm_sans", "DM Sans", fit = 0.9f),
+    INTER("inter", "Inter", fit = 0.88f),
+    BRICOLAGE("bricolage", "Bricolage", fit = 0.86f),
+    NOTO_SERIF("noto_serif", "Noto Serif", fit = 0.9f),
+    JETBRAINS_MONO("jetbrains_mono", "JetBrains Mono", fit = 0.8f),
+    KALAM("kalam", "Kalam", offered = false);
 
     companion object {
+        val choices: List<BeautifyFont> = entries.filter { it.offered }
+
         fun fromId(id: String?): BeautifyFont = entries.firstOrNull { it.id == id } ?: CAVEAT
+
+        /** The font for new text. Notes made with a retired font keep it, new writing does not. */
+        fun choiceFor(id: String?): BeautifyFont = fromId(id).takeIf { it.offered } ?: CAVEAT
     }
 }
 
-enum class RecognitionLanguage(val tag: String, val label: String) {
-    EN_US("en-US", "English"),
-    HI("hi", "हिन्दी (Hindi)"),
-    TE("te", "తెలుగు (Telugu)");
+/** How large converted handwriting is set. [capHeight] is that of the capitals in page units, null follows the handwriting. */
+data class TextSizeChoice(val capHeight: Float?) {
+    val id: String get() = capHeight?.toString() ?: "match"
 
     companion object {
-        fun fromTag(tag: String?): RecognitionLanguage = entries.firstOrNull { it.tag == tag } ?: EN_US
+        val MATCH = TextSizeChoice(null)
+
+        const val SMALLEST = 14f
+        /** Fits the lines of a ruled page. */
+        const val ORDINARY = 31f
+        const val LARGEST = 100f
+
+        /** Earlier versions had only these. */
+        private val NAMED = mapOf("small" to 22f, "medium" to ORDINARY, "large" to 46f)
+
+        fun fromId(id: String?): TextSizeChoice =
+            (NAMED[id] ?: id?.toFloatOrNull()?.takeIf { it.isFinite() })?.let { TextSizeChoice(it.coerceIn(SMALLEST, LARGEST)) } ?: MATCH
     }
 }
 
@@ -124,6 +161,15 @@ enum class ShapeKind(val id: String, val label: String) {
 
     companion object {
         fun fromId(id: String?): ShapeKind = entries.firstOrNull { it.id == id } ?: RECTANGLE
+    }
+}
+
+enum class AppThemeMode(val id: String, val label: String) {
+    LIGHT("light", "Light"),
+    DARK("dark", "Dark");
+
+    companion object {
+        fun fromId(id: String?): AppThemeMode = if (id == DARK.id) DARK else LIGHT
     }
 }
 
@@ -159,6 +205,9 @@ data class InkStroke(
     /** Shared ID when attached to a word/frame component so they select & move as one. */
     val groupId: String? = null,
 ) {
+    /** Ink that runs through the colours of the rainbow instead of [colorArgb]. */
+    val isRainbow: Boolean get() = tool == EditorTool.AI_PEN.name || tool == EditorTool.RAINBOW.name
+
     fun bounds(): FloatRect {
         if (points.isEmpty()) return FloatRect.EMPTY
         var minX = Float.POSITIVE_INFINITY
@@ -220,6 +269,12 @@ data class BeautifiedTextItem(
     val groupId: String? = null,
     /** Pixel-level circular brush mask paths punched directly out of the rendered letters! */
     val eraserPaths: List<TextEraserPath> = emptyList(),
+    /** Top alternative recognition candidates saved for 1-tap correction anytime. */
+    val alternatives: List<String> = emptyList(),
+    /** How likely the reader found the text as it was read, and each of the [alternatives]. From 0 to 1. */
+    val chances: Map<String, Float> = emptyMap(),
+    /** Written with the rainbow pen, so the letters keep its colours instead of [colorArgb]. */
+    val rainbow: Boolean = false,
 )
 
 @Keep
@@ -259,6 +314,11 @@ data class PageContent(
     val images: List<EmbeddedImageItem> = emptyList(),
     /** Optional per-page aspect ratio mirrored inside gzipped payload so Firestore rules need zero edits. */
     val aspectRatio: String? = null,
+    /** Optional chapter grouping mirrored inside gzipped payload so Firestore rules need zero edits. */
+    val chapterId: String? = null,
+    val chapterTitle: String? = null,
+    /** True when this notebook page is an expandable 2D Unlimited Canvas (mirrored inside gzipped payload). */
+    val unlimitedCanvas: Boolean = false,
 )
 
 @Keep
@@ -272,6 +332,8 @@ data class PageData(
     val content: PageContent = PageContent(),
     val updatedAt: Long = System.currentTimeMillis(),
 ) {
+    val isUnlimitedCanvas: Boolean get() = content.unlimitedCanvas
+
     fun effectiveAspectRatio(fallbackNoteAspectRatio: String): AspectRatioOption =
         AspectRatioOption.fromId(aspectRatio ?: content.aspectRatio ?: fallbackNoteAspectRatio)
 }
@@ -336,7 +398,7 @@ data class NoteMeta(
     val title: String = "Untitled Note",
     val paperTemplate: String = PaperTemplate.GRID.id,
     val paperColor: String = PaperColor.BLACK.id,
-    val aspectRatio: String = AspectRatioOption.UNLIMITED.id,
+    val aspectRatio: String = AspectRatioOption.A4.id,
     val pageCount: Int = 1,
     val previewText: String = "",
     val autoBeautify: Boolean = true,
@@ -346,6 +408,8 @@ data class NoteMeta(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val archived: Boolean = false,
+    /** Standalone handwriting sheet. Older standalone documents are drawing canvases. */
+    val singlePageNote: Boolean = false,
 )
 
 @Keep
@@ -358,9 +422,23 @@ data class UserPrefs(
     val drawWithFingers: Boolean = false,
     val twoFingerUndo: Boolean = true,
     val preferredFont: String = BeautifyFont.CAVEAT.id,
-    val preferredLanguage: String = RecognitionLanguage.EN_US.tag,
     val pauseMs: Int = 1500,
     val updatedAt: Long = System.currentTimeMillis(),
+    val detectShapes: Boolean = false,
+    /** Local only, never sent to Firestore. */
+    val textSize: String = TextSizeChoice.MATCH.id,
+    /** Converts handwriting while you write. One switch for every note, so off stays off. Local only. */
+    val autoBeautify: Boolean = true,
+    /** Local-only app UI theme override (`light` | `dark`, defaults to `light`); never sent to Firestore. */
+    val themeMode: String = AppThemeMode.LIGHT.id,
+    /** The page fills the width of the screen and stays there. Local only. */
+    val fullScreenPage: Boolean = false,
+    /** Who writes on this tablet at the moment. Local only, because someone else can be writing on another one. */
+    val profileId: String = "main",
+    /** User-customized 3-slot ink palettes per paper color (null falls back to LinenInks.defaultsFor). Local only. */
+    val whiteInkPresets: List<Long>? = null,
+    val blackInkPresets: List<Long>? = null,
+    val creamInkPresets: List<Long>? = null,
 )
 
 data class FloatRect(

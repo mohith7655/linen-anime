@@ -68,6 +68,7 @@ rules_version = '2';
 //   - pageCount: int (required, 1..500)
 //   - previewText: string (required, <= 400)
 //   - autoBeautify: bool (required)
+//   - singlePageNote: bool (optional)
 //   - driveFileId: string | null (optional, <= 120)
 //   - drivePdfUpdatedAt: int | null (optional, 0..4102444800000)
 //   - driveSyncStatus: string (required, enum: 'idle' | 'pending' | 'synced' | 'error')
@@ -341,6 +342,7 @@ service cloud.firestore {
         'pageCount',
         'previewText',
         'autoBeautify',
+        'singlePageNote',
         'driveFileId',
         'drivePdfUpdatedAt',
         'driveSyncStatus',
@@ -373,6 +375,7 @@ service cloud.firestore {
              isValidIntRange(data.pageCount, 1, 500) &&
              isValidString(data.previewText, 0, 400) &&
              data.autoBeautify is bool &&
+             (!('singlePageNote' in data) || data.singlePageNote is bool) &&
              isValidOptionalNullableString(data, 'driveFileId', 120) &&
              isValidOptionalNullableEpochMillis(data, 'drivePdfUpdatedAt') &&
              isValidDriveSyncStatus(data.driveSyncStatus) &&

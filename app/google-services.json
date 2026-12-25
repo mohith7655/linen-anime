@@ -41,6 +41,35 @@
           ]
         }
       }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:305205509172:android:4ee865bec0b63268d45e61",
+        "android_client_info": {
+          "package_name": "com.noteflow.pad.anime"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "305205509172-dd7pr643mim4c2mnr7gc1hkeifp7rifv.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC5pir4QAGVaoo7g48ynUgRrKrvyTvxPu4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "305205509172-dd7pr643mim4c2mnr7gc1hkeifp7rifv.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
     }
   ],
   "configuration_version": "1"

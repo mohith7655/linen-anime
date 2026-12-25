@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.google.gson.stream.JsonReader
 import com.noteflow.pad.model.DriveSyncStatus
 import com.noteflow.pad.model.NoteMeta
 import com.noteflow.pad.model.NotebookMeta
@@ -14,6 +15,7 @@ import com.noteflow.pad.model.PaperColor
 import com.noteflow.pad.model.PaperTemplate
 import com.noteflow.pad.model.UserPrefs
 import java.io.File
+import java.util.UUID
 
 /**
  * Fast offline-first local storage (files/noteflow/) so notes open instantaneously
@@ -29,7 +31,13 @@ class LocalStore(context: Context) {
     private val notebooksFile = File(rootDir, "notebooks.json")
     private val prefsFile = File(rootDir, "prefs.json")
     private val pendingDriveFile = File(rootDir, "pending_drive.json")
+    private val syncedAccountsFile = File(rootDir, "synced_accounts")
     private val lock = Any()
+    private var cachedNotes: MutableList<NoteMeta>? = null
+    // Staged in-memory writes during fast stylus strokes so ACTION_UP never blocks the UI thread on Gson/disk I/O,
+    // while every read (loadPages / loadNotes / getNote / pageVersions) sees the latest state immediately.
+    private val stagedPages = LinkedHashMap<Pair<String, String>, PageData>()
+    private val stagedNotes = LinkedHashMap<String, NoteMeta>()
 
     fun loadPrefs(): UserPrefs = synchronized(lock) {
         if (!prefsFile.exists()) return UserPrefs()
@@ -80,27 +88,77 @@ class LocalStore(context: Context) {
         return runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
     }
 
+    private fun readNotesFromDiskLocked(): MutableList<NoteMeta> {
+        cachedNotes?.let { return it }
+        val loaded = if (!notesFile.exists()) {
+            mutableListOf()
+        } else {
+            val type = object : TypeToken<List<NoteMeta>>() {}.type
+            runCatching {
+                gson.fromJson<List<NoteMeta>>(notesFile.readText(), type)?.toMutableList() ?: mutableListOf()
+            }.getOrElse { mutableListOf() }
+        }
+        cachedNotes = loaded
+        return loaded
+    }
+
     fun loadNotes(): List<NoteMeta> = synchronized(lock) {
-        if (!notesFile.exists()) return emptyList()
-        val type = object : TypeToken<List<NoteMeta>>() {}.type
-        return runCatching {
-            gson.fromJson<List<NoteMeta>>(notesFile.readText(), type) ?: emptyList()
-        }.getOrElse { emptyList() }
+        val base = readNotesFromDiskLocked()
+        if (stagedNotes.isEmpty()) return base.toList()
+        val merged = base.toMutableList()
+        for ((_, staged) in stagedNotes) {
+            val idx = merged.indexOfFirst { it.id == staged.id }
+            if (idx >= 0) merged[idx] = staged else merged.add(0, staged)
+        }
+        merged
     }
 
     fun saveNotes(notes: List<NoteMeta>) = synchronized(lock) {
+        stagedNotes.clear()
+        cachedNotes = notes.toMutableList()
         notesFile.writeText(gson.toJson(notes))
     }
 
     fun getNote(noteId: String): NoteMeta? = synchronized(lock) {
-        loadNotes().firstOrNull { it.id == noteId }
+        stagedNotes[noteId] ?: readNotesFromDiskLocked().firstOrNull { it.id == noteId }
     }
 
     fun upsertNote(note: NoteMeta) = synchronized(lock) {
-        val current = loadNotes().toMutableList()
+        stagedNotes.remove(note.id)
+        val current = readNotesFromDiskLocked()
         val idx = current.indexOfFirst { it.id == note.id }
         if (idx >= 0) current[idx] = note else current.add(0, note)
-        saveNotes(current)
+        notesFile.writeText(gson.toJson(current))
+    }
+
+    /**
+     * Non-blocking O(1) main-thread staging during rapid stylus strokes.
+     * Call [flushStagedSaves] from a background IO coroutine (and on lifecycle pause/close).
+     */
+    fun stagePageAndNote(noteId: String, page: PageData, note: NoteMeta) = synchronized(lock) {
+        stagedPages[noteId to page.id] = page
+        stagedNotes[note.id] = note
+    }
+
+    /** Writes all staged pages and note metadata to disk safely off the UI hot path. */
+    fun flushStagedSaves() = synchronized(lock) {
+        if (stagedPages.isNotEmpty()) {
+            val pagesSnapshot = stagedPages.entries.toList()
+            stagedPages.clear()
+            for ((key, pg) in pagesSnapshot) {
+                replaceFile(File(notePagesDir(key.first), "${pg.id}.json"), gson.toJson(pg))
+            }
+        }
+        if (stagedNotes.isNotEmpty()) {
+            val notesSnapshot = stagedNotes.values.toList()
+            stagedNotes.clear()
+            val current = readNotesFromDiskLocked()
+            for (meta in notesSnapshot) {
+                val idx = current.indexOfFirst { it.id == meta.id }
+                if (idx >= 0) current[idx] = meta else current.add(0, meta)
+            }
+            notesFile.writeText(gson.toJson(current))
+        }
     }
 
     fun updateNoteDriveStatus(
@@ -123,35 +181,168 @@ class LocalStore(context: Context) {
 
     fun loadPages(noteId: String, fallbackTemplate: String = PaperTemplate.GRID.id, fallbackColor: String = PaperColor.BLACK.id): List<PageData> = synchronized(lock) {
         val dir = File(pagesDir, noteId)
-        if (!dir.exists()) {
+        val byId = LinkedHashMap<String, PageData>()
+        if (dir.exists()) {
+            dir.listFiles { f -> f.extension == "json" }.orEmpty().forEach { file ->
+                runCatching { gson.fromJson(file.readText(), PageData::class.java) }.getOrNull()?.let { pg ->
+                    byId[pg.id] = pg
+                }
+            }
+        }
+        for ((key, pg) in stagedPages) {
+            if (key.first == noteId) byId[pg.id] = pg
+        }
+        if (byId.isEmpty()) {
             return listOf(PageData(index = 0, paperTemplate = fallbackTemplate, paperColor = fallbackColor))
         }
-        val files = dir.listFiles { f -> f.extension == "json" }.orEmpty()
-        if (files.isEmpty()) {
-            return listOf(PageData(index = 0, paperTemplate = fallbackTemplate, paperColor = fallbackColor))
-        }
-        return files.mapNotNull { file ->
-            runCatching { gson.fromJson(file.readText(), PageData::class.java) }.getOrNull()
-        }.sortedBy { it.index }.ifEmpty {
-            listOf(PageData(index = 0, paperTemplate = fallbackTemplate, paperColor = fallbackColor))
-        }
+        return byId.values.sortedBy { it.index }
     }
 
+    /** The note in the editor. Its pages are in memory there and would replace what a sync brings, so a sync leaves it alone. */
+    private var openNoteId: String? = null
+
+    fun openPages(noteId: String, fallbackTemplate: String, fallbackColor: String): List<PageData> = synchronized(lock) {
+        openNoteId = noteId
+        loadPages(noteId, fallbackTemplate, fallbackColor)
+    }
+
+    fun closePages(noteId: String) = synchronized(lock) {
+        flushStagedSaves()
+        if (openNoteId == noteId) openNoteId = null
+    }
+
+    fun isOpen(noteId: String): Boolean = synchronized(lock) { openNoteId == noteId }
+
     fun savePage(noteId: String, page: PageData) = synchronized(lock) {
-        val file = File(notePagesDir(noteId), "${page.id}.json")
-        val tmp = File(file.parentFile, "${page.id}.tmp")
-        tmp.writeText(gson.toJson(page))
+        stagedPages.remove(noteId to page.id)
+        replaceFile(File(notePagesDir(noteId), "${page.id}.json"), gson.toJson(page))
+    }
+
+    private fun replaceFile(file: File, text: String) {
+        val tmp = File(file.parentFile, "${file.nameWithoutExtension}.tmp")
+        tmp.writeText(text)
         if (!tmp.renameTo(file)) {
-            file.writeText(gson.toJson(page))
+            file.writeText(text)
             tmp.delete()
         }
     }
 
-    fun deletePage(noteId: String, pageId: String) = synchronized(lock) {
+    /** Remembers the deletion as well, for the cloud and so that no pull brings the page back. */
+    fun deletePage(noteId: String, pageId: String, updatedAt: Long = System.currentTimeMillis()) = synchronized(lock) {
+        stagedPages.remove(noteId to pageId)
+        replaceFile(pageSyncFile(noteId), gson.toJson(loadPageSync(noteId).withDeleted(pageId, updatedAt)))
         File(notePagesDir(noteId), "$pageId.json").delete()
     }
 
+    /** Next to the pages, but not a .json file, because every one of those is a page. */
+    private fun pageSyncFile(noteId: String): File = File(notePagesDir(noteId), "page_sync")
+
+    private fun loadPageSync(noteId: String): PageSyncRecord = runCatching {
+        gson.fromJson(pageSyncFile(noteId).readText(), PageSyncRecord::class.java)
+    }.getOrNull() ?: PageSyncRecord()
+
+    /** What is known about a note in the cloud of the account [uid]. */
+    fun pageSync(noteId: String, uid: String): PageSyncRecord = synchronized(lock) { loadPageSync(noteId).forAccount(uid) }
+
+    fun updatePageSync(noteId: String, uid: String, change: (PageSyncRecord) -> PageSyncRecord) = synchronized(lock) {
+        val record = pageSync(noteId, uid)
+        val changed = change(record)
+        if (changed != record) replaceFile(pageSyncFile(noteId), gson.toJson(changed))
+    }
+
+    private fun pageFiles(noteId: String) = File(pagesDir, noteId).listFiles { f -> f.extension == "json" }.orEmpty()
+
+    /** The pages of a note with their `updatedAt`. Skips the ink, because reading all of it takes a while. */
+    fun pageVersions(noteId: String): Map<String, Long> {
+        val fromDisk = pageFiles(noteId).mapNotNull { file ->
+            // Not under the lock: a page file is always replaced as a whole.
+            runCatching {
+                var id: String? = null
+                var updatedAt = 0L
+                JsonReader(file.bufferedReader()).use { json ->
+                    json.beginObject()
+                    while (json.hasNext()) when (json.nextName()) {
+                        "id" -> id = json.nextString()
+                        "updatedAt" -> updatedAt = json.nextLong()
+                        else -> json.skipValue()
+                    }
+                }
+                id?.let { it to updatedAt }
+            }.getOrNull()
+        }.toMap()
+        val stagedForNote = synchronized(lock) {
+            if (stagedPages.isEmpty()) emptyMap()
+            else stagedPages.entries.filter { it.key.first == noteId }.associate { it.value.id to it.value.updatedAt }
+        }
+        return if (stagedForNote.isEmpty()) fromDisk else fromDisk + stagedForNote
+    }
+
+    /**
+     * What to do with the pages of a note that has changed in the cloud. [cloud] is what the server has now. [cached] is
+     * what Firestore still knew on this device from before, which covers the time when no record was kept yet.
+     */
+    fun planPull(noteId: String, uid: String, cloud: Map<String, Long>, cached: Map<String, Long>): PageSync.Pull {
+        // Every install starts with the same welcome page. Untouched, it is older than anything and not one that was never uploaded.
+        val versions = pageVersions(noteId)
+        val samples = versions.filterValues { it == SEED_TIMESTAMP }.mapValues { 0L }
+        val record = pageSync(noteId, uid)
+        return PageSync.pull(versions + samples, cloud, record.copy(inCloud = cached + record.inCloud + samples))
+    }
+
+    /**
+     * Stores a page from the cloud, unless it was deleted here after the pull was planned or its note was opened. Someone
+     * can have written on the page here and elsewhere since the last sync. Then both stay, on pages next to each other.
+     */
+    fun savePulledPage(noteId: String, uid: String, page: PageData, plan: PageSync.Pull): Unit = synchronized(lock) {
+        if (openNoteId == noteId || loadPageSync(noteId).isDeleted(page.id, page.updatedAt)) return
+        if (page.id in plan.both) {
+            val here = runCatching { gson.fromJson(File(notePagesDir(noteId), "${page.id}.json").readText(), PageData::class.java) }.getOrNull()
+            val hasOurs = here == null || page.content.hasAllOf(here.content)
+            if (here != null && here.content.hasAllOf(page.content) && (!hasOurs || here.updatedAt > page.updatedAt)) {
+                updatePageSync(noteId, uid) { it.withUploaded(page.id, page.updatedAt) }
+                return
+            }
+            if (here != null && !hasOurs) {
+                // The same id each time, in case this does not get to the end and has to be done again
+                val copyId = UUID.nameUUIDFromBytes("${here.id} ${here.updatedAt}".toByteArray()).toString()
+                savePage(noteId, here.copy(id = copyId))
+            }
+        }
+        savePage(noteId, page)
+        updatePageSync(noteId, uid) { it.withUploaded(page.id, page.updatedAt) }
+    }
+
+    /**
+     * Ends a pull of a [note] from the cloud after its pages were stored. [inCloud] are the pages that the server has
+     * confirmed to have. Returns the note as it is here now, or null if it was opened in the meantime.
+     */
+    fun finishPull(note: NoteMeta, uid: String, plan: PageSync.Pull, inCloud: Map<String, Long>): NoteMeta? = synchronized(lock) {
+        if (openNoteId == note.id) return null
+        for (pageId in plan.remove) File(notePagesDir(note.id), "$pageId.json").delete()
+        val here = getNote(note.id)
+        val before = pageSync(note.id, uid)
+        updatePageSync(note.id, uid) {
+            it.copy(inCloud = inCloud, gone = it.deleted.keys - plan.deleteAgain, version = note.updatedAt, details = note.details())
+        }
+        // Whoever changed the title last is right. A note also comes back if someone wrote in it after it was deleted elsewhere.
+        // Before the first sync, all that can be here under the same id is the sample.
+        val isLater = here != null && before.version != 0L && here.updatedAt > note.updatedAt
+        val keepsOwn = isLater && (before.details != here.details() || note.archived && PageSync.toUpload(pageVersions(note.id), pageSync(note.id, uid)).isNotEmpty())
+        val merged = (if (here != null && keepsOwn) here.copy(driveFileId = here.driveFileId ?: note.driveFileId) else note)
+            .copy(pageCount = pageFiles(note.id).size.coerceAtLeast(1), updatedAt = if (isLater) here.updatedAt else note.updatedAt)
+        upsertNote(merged)
+        merged
+    }
+
+    /** Whether this install has ever been level with the cloud of an account. */
+    fun hasSyncedWith(uid: String): Boolean = synchronized(lock) { syncedAccountsFile.exists() && uid in syncedAccountsFile.readLines() }
+
+    fun setSyncedWith(uid: String) = synchronized(lock) {
+        if (!hasSyncedWith(uid)) syncedAccountsFile.appendText("$uid\n")
+    }
+
     fun deleteNotePages(noteId: String) = synchronized(lock) {
+        stagedPages.keys.removeAll { it.first == noteId }
         File(pagesDir, noteId).deleteRecursively()
     }
 
@@ -176,6 +367,11 @@ class LocalStore(context: Context) {
         }.getOrElse { emptyList() }
     }
 
+    companion object {
+        // Constant seed timestamp so reinstalling/clearing data never clashes with immutable cloud createdAt
+        const val SEED_TIMESTAMP = 1766000000000L
+    }
+
     /** Seeds a clean sample notebook and note on first launch, and tidies unused empty demo notebook. */
     fun ensureSeedData() = synchronized(lock) {
         // Remove the old unused empty "Study & Exam Prep" demo tile if user has no notes inside it
@@ -188,7 +384,7 @@ class LocalStore(context: Context) {
             }
             return
         }
-        val now = System.currentTimeMillis()
+        val now = SEED_TIMESTAMP
         val quickNb = NotebookMeta(
             id = "nb-quick",
             title = "Quick Notes",
@@ -205,10 +401,10 @@ class LocalStore(context: Context) {
         val welcomeNote = NoteMeta(
             id = "note-welcome",
             notebookId = "nb-quick",
-            title = "Welcome to NoteFlow Pad",
+            title = "Welcome to Linen Anime",
             paperTemplate = PaperTemplate.GRID.id,
             paperColor = PaperColor.BLACK.id,
-            aspectRatio = "unlimited",
+            aspectRatio = "a4",
             pageCount = 1,
             previewText = "Write with stylus — pause 1s to auto-beautify!",
             autoBeautify = true,

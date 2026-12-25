@@ -3,59 +3,110 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Linen tilted spiral sketchbook buddy centered cleanly inside 66dp adaptive safe zone -->
+    <!-- The sketchbook and its pencil, inside the 66dp safe circle. drawable-night has it in the night colors, linen_mascot is the same drawing, larger. -->
     <group
-        android:translateX="22.8"
-        android:translateY="22.8"
-        android:scaleX="0.78"
-        android:scaleY="0.78">
-        <group
-            android:pivotX="40"
-            android:pivotY="40"
-            android:rotation="-11">
-            <!-- Offset hard neo-brutalist shadow -->
-            <path
-                android:fillColor="#111111"
-                android:pathData="M29,13 H59 A8,8 0 0,1 67,21 V63 A8,8 0 0,1 59,71 H29 A8,8 0 0,1 21,63 V21 A8,8 0 0,1 29,13 Z" />
-            <!-- Vermilion hardcover -->
-            <path
-                android:fillColor="#FF4726"
-                android:pathData="M25,10 H55 A8,8 0 0,1 63,18 V60 A8,8 0 0,1 55,68 H25 A8,8 0 0,1 17,60 V18 A8,8 0 0,1 25,10 Z"
-                android:strokeColor="#111111"
-                android:strokeWidth="3.2" />
-            <!-- Warm crisp white page -->
-            <path
-                android:fillColor="#FFFFFF"
-                android:pathData="M25,12 H54 A6,6 0 0,1 60,18 V57 A6,6 0 0,1 54,63 H25 A6,6 0 0,1 19,57 V18 A6,6 0 0,1 25,12 Z"
-                android:strokeColor="#111111"
-                android:strokeWidth="2.6" />
-            <!-- 4 Vermilion spiral rings matching brand book SVG -->
-            <path android:pathData="M11,22 C11,19 19,19 20,22" android:strokeColor="#FF4726" android:strokeWidth="4.5" android:strokeLineCap="round" />
-            <path android:pathData="M11,22 C11,19 19,19 20,22" android:strokeColor="#111111" android:strokeWidth="1.6" android:strokeLineCap="round" />
-            <path android:pathData="M11,33 C11,30 19,30 20,33" android:strokeColor="#FF4726" android:strokeWidth="4.5" android:strokeLineCap="round" />
-            <path android:pathData="M11,33 C11,30 19,30 20,33" android:strokeColor="#111111" android:strokeWidth="1.6" android:strokeLineCap="round" />
-            <path android:pathData="M11,44 C11,41 19,41 20,44" android:strokeColor="#FF4726" android:strokeWidth="4.5" android:strokeLineCap="round" />
-            <path android:pathData="M11,44 C11,41 19,41 20,44" android:strokeColor="#111111" android:strokeWidth="1.6" android:strokeLineCap="round" />
-            <path android:pathData="M11,55 C11,52 19,52 20,55" android:strokeColor="#FF4726" android:strokeWidth="4.5" android:strokeLineCap="round" />
-            <path android:pathData="M11,55 C11,52 19,52 20,55" android:strokeColor="#111111" android:strokeWidth="1.6" android:strokeLineCap="round" />
-            <!-- Quirky eyes & smile -->
-            <path
-                android:fillColor="#111111"
-                android:pathData="M35,28 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0" />
-            <path
-                android:fillColor="#111111"
-                android:pathData="M44,27 m-2.6,0 a2.6,4 0 1,0 5.2,0 a2.6,4 0 1,0 -5.2,0" />
-            <path
-                android:pathData="M32,36 C35,39 38,35 41,37 C44,39 47,36 48,35"
-                android:strokeColor="#111111"
-                android:strokeWidth="2.5"
-                android:strokeLineCap="round" />
-            <!-- Loopy ink doodle -->
-            <path
-                android:pathData="M30,52 C38,55 44,46 41,44 C38,42 38,51 47,52 C55,53 60,47 64,42"
-                android:strokeColor="#111111"
-                android:strokeWidth="2.4"
-                android:strokeLineCap="round" />
-        </group>
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="-9.5"
+        android:scaleX="0.56"
+        android:scaleY="0.56"
+        android:translateX="0.4"
+        android:translateY="0.9">
+
+        <!-- Rings: out of the spine, around its edge and back behind the book -->
+        <path
+            android:pathData="M27.5,22 c-4,-2.2 -9,-2.6 -13,-1.4 c-3,0.9 -4.9,2.8 -4.7,5 c0.3,3 4.2,4 11.2,2.8 M27.5,39 c-4,-2.2 -9,-2.6 -13,-1.4 c-3,0.9 -4.9,2.8 -4.7,5 c0.3,3 4.2,4 11.2,2.8 M27.5,56 c-4,-2.2 -9,-2.6 -13,-1.4 c-3,0.9 -4.9,2.8 -4.7,5 c0.3,3 4.2,4 11.2,2.8 M27.5,73 c-4,-2.2 -9,-2.6 -13,-1.4 c-3,0.9 -4.9,2.8 -4.7,5 c0.3,3 4.2,4 11.2,2.8"
+            android:strokeColor="#1C1C1E"
+            android:strokeWidth="6.4"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M27.5,22 c-4,-2.2 -9,-2.6 -13,-1.4 c-3,0.9 -4.9,2.8 -4.7,5 c0.3,3 4.2,4 11.2,2.8 M27.5,39 c-4,-2.2 -9,-2.6 -13,-1.4 c-3,0.9 -4.9,2.8 -4.7,5 c0.3,3 4.2,4 11.2,2.8 M27.5,56 c-4,-2.2 -9,-2.6 -13,-1.4 c-3,0.9 -4.9,2.8 -4.7,5 c0.3,3 4.2,4 11.2,2.8 M27.5,73 c-4,-2.2 -9,-2.6 -13,-1.4 c-3,0.9 -4.9,2.8 -4.7,5 c0.3,3 4.2,4 11.2,2.8"
+            android:strokeColor="#E4E8EC"
+            android:strokeWidth="2.6"
+            android:strokeLineCap="round" />
+
+        <!-- Pages and ribbon -->
+        <path
+            android:fillColor="#ECEAE4"
+            android:pathData="M26,17 H69.5 A8.5,8.5 0 0,1 78,25.5 V84.5 A8.5,8.5 0 0,1 69.5,93 H26 A6,6 0 0,1 20,87 V23 A6,6 0 0,1 26,17 Z"
+            android:strokeColor="#1C1C1E"
+            android:strokeWidth="4.4" />
+        <path
+            android:fillColor="#4A5866"
+            android:pathData="M35.6,86 V102.6 L40.2,99 L44.8,102.6 V86 Z"
+            android:strokeColor="#1C1C1E"
+            android:strokeWidth="3.6"
+            android:strokeLineJoin="round" />
+
+        <!-- Cover and spine -->
+        <path
+            android:fillColor="#FCFCFA"
+            android:pathData="M25,10 H69.5 A8.5,8.5 0 0,1 78,18.5 V77.5 A8.5,8.5 0 0,1 69.5,86 H25 A5,5 0 0,1 20,81 V15 A5,5 0 0,1 25,10 Z" />
+        <path
+            android:fillColor="#ECEAE4"
+            android:pathData="M33.5,81 H69.5 A6.5,6.5 0 0,0 76,74.5 V77.5 A6.5,6.5 0 0,1 69.5,84 H33.5 Z" />
+        <path
+            android:fillColor="#4A5866"
+            android:pathData="M25,10 H33.5 V86 H25 A5,5 0 0,1 20,81 V15 A5,5 0 0,1 25,10 Z" />
+        <path
+            android:pathData="M33.5,10 V86"
+            android:strokeColor="#1C1C1E"
+            android:strokeWidth="3.8" />
+        <path
+            android:pathData="M25,10 H69.5 A8.5,8.5 0 0,1 78,18.5 V77.5 A8.5,8.5 0 0,1 69.5,86 H25 A5,5 0 0,1 20,81 V15 A5,5 0 0,1 25,10 Z"
+            android:strokeColor="#1C1C1E"
+            android:strokeWidth="4.4" />
+
+        <!-- The front of the rings, over the spine -->
+        <path
+            android:pathData="M27.5,22 c-4,-2.2 -9,-2.6 -13,-1.4 M27.5,39 c-4,-2.2 -9,-2.6 -13,-1.4 M27.5,56 c-4,-2.2 -9,-2.6 -13,-1.4 M27.5,73 c-4,-2.2 -9,-2.6 -13,-1.4"
+            android:strokeColor="#1C1C1E"
+            android:strokeWidth="6.4"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M27.5,22 c-4,-2.2 -9,-2.6 -13,-1.4 c-3,0.9 -4.9,2.8 -4.7,5 M27.5,39 c-4,-2.2 -9,-2.6 -13,-1.4 c-3,0.9 -4.9,2.8 -4.7,5 M27.5,56 c-4,-2.2 -9,-2.6 -13,-1.4 c-3,0.9 -4.9,2.8 -4.7,5 M27.5,73 c-4,-2.2 -9,-2.6 -13,-1.4 c-3,0.9 -4.9,2.8 -4.7,5"
+            android:strokeColor="#E4E8EC"
+            android:strokeWidth="2.6"
+            android:strokeLineCap="round" />
+
+        <!-- Face -->
+        <path
+            android:fillColor="#D9C3C0"
+            android:pathData="M38,52.8 a4,2.7 0 1,0 8,0 a4,2.7 0 1,0 -8,0 Z M65.2,52.8 a4,2.7 0 1,0 8,0 a4,2.7 0 1,0 -8,0 Z" />
+        <path
+            android:fillColor="#1C1C1E"
+            android:pathData="M41.8,46 a4,4.5 0 1,0 8,0 a4,4.5 0 1,0 -8,0 Z M61.4,46 a4,4.5 0 1,0 8,0 a4,4.5 0 1,0 -8,0 Z" />
+        <path
+            android:pathData="M51.6,50.6 c1.4,4.8 6.6,4.8 8,0"
+            android:strokeColor="#1C1C1E"
+            android:strokeWidth="3.5"
+            android:strokeLineCap="round" />
+
+        <!-- Pencil -->
+        <path
+            android:fillColor="#636366"
+            android:pathData="M91.6,15 L97.8,38 V74.8 A6.2,6.2 0 0,1 85.4,74.8 V38 Z" />
+        <path
+            android:fillColor="#E4DFD5"
+            android:pathData="M85.4,39.1 q3.1,-4.4 6.2,0 q3.1,-4.4 6.2,0 V38 L91.6,15 L85.4,38 Z" />
+        <path
+            android:pathData="M89.9,44.5 V66"
+            android:strokeColor="#8E8E92"
+            android:strokeWidth="2"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M85.4,71.4 H97.8"
+            android:strokeColor="#ECEAE4"
+            android:strokeWidth="2.8" />
+        <path
+            android:pathData="M85.4,39.1 q3.1,-4.4 6.2,0 q3.1,-4.4 6.2,0"
+            android:strokeColor="#1C1C1E"
+            android:strokeWidth="2.4"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M91.6,15 L97.8,38 V74.8 A6.2,6.2 0 0,1 85.4,74.8 V38 Z"
+            android:strokeColor="#1C1C1E"
+            android:strokeWidth="4.4"
+            android:strokeLineJoin="round" />
     </group>
 </vector>

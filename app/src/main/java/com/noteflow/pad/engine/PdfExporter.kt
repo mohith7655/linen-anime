@@ -36,6 +36,35 @@ object PdfExporter {
         val pdf = PdfDocument()
         try {
             ordered.forEachIndexed { idx, page ->
+                if (page.isUnlimitedCanvas) {
+                    val vp = PageRenderer.unlimitedInlineViewport(context, page.content, 1240f, 1754f)
+                    val pdfW = if (vp.width > vp.height) 792 else 612
+                    val scale = pdfW / vp.width.coerceAtLeast(1f)
+                    val pdfH = (vp.height * scale).toInt().coerceIn(420, 4200)
+                    val pageInfo = PdfDocument.PageInfo.Builder(pdfW, pdfH, idx + 1).create()
+                    val pdfPage = pdf.startPage(pageInfo)
+                    val canvas = pdfPage.canvas
+                    canvas.save()
+                    canvas.scale(scale, scale)
+                    canvas.translate(-vp.left, -vp.top)
+                    val tmpl = PaperTemplate.fromId(page.paperTemplate)
+                    val pc = PaperColor.fromId(page.paperColor)
+                    PageRenderer.drawUnlimitedBackground(canvas, vp.left, vp.top, vp.right, vp.bottom, tmpl, pc)
+                    PageRenderer.renderPage(
+                        context = context,
+                        canvas = canvas,
+                        pageWidth = vp.width,
+                        pageHeight = vp.height,
+                        template = tmpl,
+                        paperColor = pc,
+                        content = page.content,
+                        drawPaperBoundary = false,
+                        drawPaperBackground = false,
+                    )
+                    canvas.restore()
+                    pdf.finishPage(pdfPage)
+                    return@forEachIndexed
+                }
                 val ratio = page.effectiveAspectRatio(note.aspectRatio)
                 // Expand page height dynamically for "Unlimited" notes so nothing ever clips!
                 var maxY = ratio.pageHeight

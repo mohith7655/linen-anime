@@ -3,39 +3,50 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- For themed icons: only the shapes count, the launcher picks the color. Lines and face are holes. -->
     <group
-        android:translateX="22.8"
-        android:translateY="22.8"
-        android:scaleX="0.78"
-        android:scaleY="0.78">
-        <group
-            android:pivotX="40"
-            android:pivotY="40"
-            android:rotation="-11">
-            <path
-                android:pathData="M25,10 H55 A8,8 0 0,1 63,18 V60 A8,8 0 0,1 55,68 H25 A8,8 0 0,1 17,60 V18 A8,8 0 0,1 25,10 Z"
-                android:strokeColor="#000000"
-                android:strokeWidth="3.2" />
-            <path android:pathData="M11,22 C11,19 19,19 20,22" android:strokeColor="#000000" android:strokeWidth="3.2" android:strokeLineCap="round" />
-            <path android:pathData="M11,33 C11,30 19,30 20,33" android:strokeColor="#000000" android:strokeWidth="3.2" android:strokeLineCap="round" />
-            <path android:pathData="M11,44 C11,41 19,41 20,44" android:strokeColor="#000000" android:strokeWidth="3.2" android:strokeLineCap="round" />
-            <path android:pathData="M11,55 C11,52 19,52 20,55" android:strokeColor="#000000" android:strokeWidth="3.2" android:strokeLineCap="round" />
-            <path
-                android:fillColor="#000000"
-                android:pathData="M35,28 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0" />
-            <path
-                android:fillColor="#000000"
-                android:pathData="M44,27 m-2.6,0 a2.6,4 0 1,0 5.2,0 a2.6,4 0 1,0 -5.2,0" />
-            <path
-                android:pathData="M32,36 C35,39 38,35 41,37 C44,39 47,36 48,35"
-                android:strokeColor="#000000"
-                android:strokeWidth="2.5"
-                android:strokeLineCap="round" />
-            <path
-                android:pathData="M30,52 C38,55 44,46 41,44 C38,42 38,51 47,52 C55,53 60,47 64,42"
-                android:strokeColor="#000000"
-                android:strokeWidth="2.4"
-                android:strokeLineCap="round" />
-        </group>
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="-9.5"
+        android:scaleX="0.56"
+        android:scaleY="0.56"
+        android:translateX="0.4"
+        android:translateY="0.9">
+
+        <!-- Cover, with the face cut out -->
+        <path
+            android:fillColor="#000000"
+            android:fillType="evenOdd"
+            android:pathData="M36.4,7.8 H69.5 A10.7,10.7 0 0,1 80.2,18.5 V77.5 A10.7,10.7 0 0,1 69.5,88.2 H36.4 A1.2,1.2 0 0,1 35.2,87 V9 A1.2,1.2 0 0,1 36.4,7.8 Z M41.6,46 a4.2,4.7 0 1,0 8.4,0 a4.2,4.7 0 1,0 -8.4,0 Z M61.2,46 a4.2,4.7 0 1,0 8.4,0 a4.2,4.7 0 1,0 -8.4,0 Z M61.32,51.53 A5.82,5.82 0 0,1 49.88,51.53 A1.75,1.75 0 0,1 53.32,50.87 A2.32,2.32 0 0,0 57.88,50.87 A1.75,1.75 0 0,1 61.32,51.53 Z" />
+
+        <!-- Spine with its holes, and the rings around the edge -->
+        <path
+            android:fillColor="#000000"
+            android:fillType="evenOdd"
+            android:pathData="M25,7.8 H30.6 A1.2,1.2 0 0,1 31.8,9 V87 A1.2,1.2 0 0,1 30.6,88.2 H25 A7.2,7.2 0 0,1 17.8,81 V15 A7.2,7.2 0 0,1 25,7.8 Z M22.5,20.3 H26.7 A1.9,1.9 0 0,1 26.7,24.1 H22.5 A1.9,1.9 0 0,1 22.5,20.3 Z M22.5,37.3 H26.7 A1.9,1.9 0 0,1 26.7,41.1 H22.5 A1.9,1.9 0 0,1 22.5,37.3 Z M22.5,54.3 H26.7 A1.9,1.9 0 0,1 26.7,58.1 H22.5 A1.9,1.9 0 0,1 22.5,54.3 Z M22.5,71.3 H26.7 A1.9,1.9 0 0,1 26.7,75.1 H22.5 A1.9,1.9 0 0,1 22.5,71.3 Z" />
+        <path
+            android:pathData="M19,20 c-6,0.2 -9.4,2.4 -9.2,5.6 c0.3,3 4.2,4 9.2,3.2 M19,37 c-6,0.2 -9.4,2.4 -9.2,5.6 c0.3,3 4.2,4 9.2,3.2 M19,54 c-6,0.2 -9.4,2.4 -9.2,5.6 c0.3,3 4.2,4 9.2,3.2 M19,71 c-6,0.2 -9.4,2.4 -9.2,5.6 c0.3,3 4.2,4 9.2,3.2"
+            android:strokeColor="#000000"
+            android:strokeWidth="4" />
+
+        <!-- Pages and ribbon -->
+        <path
+            android:fillColor="#000000"
+            android:pathData="M80.2,85.73 A10.7,10.7 0 0,1 69.5,95.2 H25 A7.2,7.2 0 0,1 17.8,87.94 A10,10 0 0,0 25,91 H69.5 A13.5,13.5 0 0,0 80.2,85.73 Z" />
+        <path
+            android:fillColor="#000000"
+            android:pathData="M35.4,93.2 V103.6 L40.2,99.6 L45,103.6 V93.2 Z"
+            android:strokeColor="#000000"
+            android:strokeWidth="2"
+            android:strokeLineJoin="round" />
+
+        <!-- Pencil, with the wood and a line at its end cut out -->
+        <path
+            android:fillColor="#000000"
+            android:fillType="evenOdd"
+            android:pathData="M89.48,14.43 A2.2,2.2 0 0,1 93.72,14.43 L100,37.71 V69.6 H83.2 V37.71 Z M91.6,25.4 L87,39.2 q2.3,-3.8 4.6,0 q2.3,-3.8 4.6,0 Z" />
+        <path
+            android:fillColor="#000000"
+            android:pathData="M83.2,72.8 H100 V74.8 A8.4,8.4 0 0,1 83.2,74.8 Z" />
     </group>
 </vector>

@@ -30,6 +30,8 @@ import java.util.concurrent.TimeUnit
 class DriveBackupManager(
     private val context: Context,
     private val localStore: LocalStore,
+    /** Whether a note was changed elsewhere and is not up to date here. The PDF in Drive may then be newer than this copy. */
+    private val isBehind: suspend (noteId: String) -> Boolean = { false },
 ) {
     companion object {
         const val DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file"
@@ -86,6 +88,10 @@ class DriveBackupManager(
         val token = trySilentToken() ?: return@withContext UploadResult.NeedsAuth()
         try {
             localStore.updateNoteDriveStatus(note.id, DriveSyncStatus.PENDING)
+            if (isBehind(note.id)) {
+                localStore.enqueueDriveBackup(note.id)
+                return@withContext UploadResult.Failed("This note has changed elsewhere. Sync first, then its PDF is saved")
+            }
             val pages = localStore.loadPages(note.id, note.paperTemplate, note.paperColor)
             val pdfFile = PdfExporter.exportToFile(context, note, pages)
 
@@ -145,23 +151,29 @@ class DriveBackupManager(
         }.getOrDefault(false)
     }
 
-    suspend fun drainPendingQueue(): Int {
+    suspend fun drainPendingQueue(): Int = drainPendingQueueDetailed().first
+
+    suspend fun drainPendingQueueDetailed(): Pair<Int, String?> {
         val pending = localStore.loadPendingDriveIds()
-        if (pending.isEmpty()) return 0
+        if (pending.isEmpty()) return 0 to null
         var uploaded = 0
+        var lastError: String? = null
         for (noteId in pending) {
             val note = localStore.getNote(noteId)
             if (note == null || note.archived) {
                 localStore.dequeueDriveBackup(noteId)
                 continue
             }
-            when (backupNotePdf(note)) {
+            when (val res = backupNotePdf(note)) {
                 is UploadResult.Success -> uploaded++
-                is UploadResult.NeedsAuth -> break
-                is UploadResult.Failed -> Unit
+                is UploadResult.NeedsAuth -> {
+                    lastError = res.message
+                    break
+                }
+                is UploadResult.Failed -> lastError = res.message
             }
         }
-        return uploaded
+        return uploaded to lastError
     }
 
     private fun ensureDriveFolder(token: String): String {
@@ -211,7 +223,7 @@ class DriveBackupManager(
             .build()
         http.newCall(createReq).execute().use { resp ->
             if (resp.code == 401) throw UnauthorizedDriveException()
-            if (!resp.isSuccessful) error("Could not create Drive folder (${resp.code})")
+            if (!resp.isSuccessful) error("Could not create Drive folder (${resp.code}${extractDriveError(resp)})")
             return JSONObject(resp.body?.string().orEmpty()).getString("id")
         }
     }
@@ -261,7 +273,7 @@ class DriveBackupManager(
             .build()
         http.newCall(req).execute().use { resp ->
             if (resp.code == 401) throw UnauthorizedDriveException()
-            if (!resp.isSuccessful) error("Drive upload failed (${resp.code})")
+            if (!resp.isSuccessful) error("Drive upload failed (${resp.code}${extractDriveError(resp)})")
             return JSONObject(resp.body?.string().orEmpty()).getString("id")
         }
     }
@@ -290,9 +302,23 @@ class DriveBackupManager(
         http.newCall(req).execute().use { resp ->
             if (resp.code == 401) throw UnauthorizedDriveException()
             if (resp.code == 404) return null
-            if (!resp.isSuccessful) error("Drive update failed (${resp.code})")
+            if (!resp.isSuccessful) error("Drive update failed (${resp.code}${extractDriveError(resp)})")
             return JSONObject(resp.body?.string().orEmpty()).optString("id", fileId)
         }
+    }
+
+    private fun extractDriveError(resp: okhttp3.Response): String {
+        val raw = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+        if (raw.isBlank()) return ""
+        val msg = runCatching {
+            JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty()
+        }.getOrDefault("")
+        if (msg.contains("has not been used in project", ignoreCase = true) ||
+            msg.contains("Google Drive API", ignoreCase = true) && msg.contains("disabled", ignoreCase = true)
+        ) {
+            return ": Enable Google Drive API at console.cloud.google.com/apis/library/drive.googleapis.com?project=305205509172"
+        }
+        return if (msg.isNotBlank()) ": ${msg.take(140)}" else ""
     }
 
     private class UnauthorizedDriveException : Exception()

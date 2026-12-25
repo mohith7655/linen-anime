@@ -1,20 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="linen_primary">#FFFF4726</color>
-    <color name="linen_on_primary">#FFFFFFFF</color>
-    <color name="linen_primary_container">#FFFFC31F</color>
-    <color name="linen_on_primary_container">#FF111111</color>
-    <color name="linen_secondary">#FFFFC31F</color>
-    <color name="linen_on_secondary">#FF111111</color>
-    <color name="linen_tertiary">#FF1F5BFF</color>
-    <color name="linen_background">#FFFFFBF0</color>
-    <color name="linen_on_background">#FF111111</color>
-    <color name="linen_surface">#FFFFFFFF</color>
-    <color name="linen_on_surface">#FF111111</color>
-    <color name="linen_surface_variant">#FFF6EFE0</color>
-    <color name="linen_on_surface_variant">#FF4A463E</color>
-    <color name="linen_outline">#FF111111</color>
-    <color name="linen_splash_bg">#FFFFC31F</color>
-    <color name="linen_status_bar">#FFFFC31F</color>
-    <color name="linen_nav_bar">#FFFFFBF0</color>
+    <!-- What shows until the first screen is drawn. The colors of the screens are in ui/theme/Color.kt -->
+    <color name="linen_splash_bg">#FFF5F4F0</color>
+    <color name="linen_status_bar">#FFECEAE4</color>
+    <color name="linen_nav_bar">#FFECEAE4</color>
 </resources>

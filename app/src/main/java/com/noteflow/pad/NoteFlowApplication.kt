@@ -37,7 +37,7 @@ class NoteFlowApplication : Application() {
         localStore = LocalStore(this)
         localStore.ensureSeedData()
         firebaseSync = FirebaseSyncRepository(localStore)
-        driveBackup = DriveBackupManager(this, localStore)
+        driveBackup = DriveBackupManager(this, localStore, firebaseSync::isBehind)
         beautifyEngine = BeautifyEngine(this)
     }
 }

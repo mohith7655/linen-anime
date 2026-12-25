@@ -355,17 +355,20 @@ object HandwritingDisambiguator {
      * Classifies whether a vertical-stem glyph cluster is an **`i`** (dotted or short x-height)
      * vs an **`l`** (tall undotted ascender).
      */
-    fun classifyIL(cluster: GlyphCluster, refXHeight: Float): ILShape {
+    fun classifyIL(cluster: GlyphCluster, refXHeight: Float, hasHeightContrast: Boolean = true): ILShape {
         val safeRef = refXHeight.coerceAtLeast(18f)
         val hasDot = cluster.dotStrokes.isNotEmpty()
         val heightRatio = cluster.bodyBox.height / safeRef
         return when {
             hasDot -> ILShape(iScore = 0.92f, lScore = 0.0f, hasDotAbove = true, heightRatio = heightRatio)
+            !hasHeightContrast -> ILShape(iScore = 0.14f, lScore = 0.14f, hasDotAbove = false, heightRatio = heightRatio)
             heightRatio >= 1.32f -> ILShape(iScore = 0.05f, lScore = 0.82f, hasDotAbove = false, heightRatio = heightRatio)
             heightRatio <= 1.15f -> ILShape(iScore = 0.52f, lScore = 0.12f, hasDotAbove = false, heightRatio = heightRatio)
             else -> ILShape(iScore = 0.18f, lScore = 0.18f, hasDotAbove = false, heightRatio = heightRatio)
         }
     }
+
+    private val SUSPECT_TWO_LETTER = setOf("ul", "vl", "vi", "li", "il", "iv", "vv", "ii", "rn")
 
     /**
      * True when a short 2–3 character token looks suspicious enough to trigger the
@@ -379,7 +382,7 @@ object HandwritingDisambiguator {
         if (low in COMMON_SHORT_WORDS || low in VALID_SHORT_ABBREVS) return false
         val hasConfusable = low.any { it in charArrayOf('u', 'v', 'i', 'l', '1', 'r', 'n', 'c') }
         val hasNoVowel = low.none { it in charArrayOf('a', 'e', 'i', 'o', 'u', 'y') }
-        return hasConfusable && (hasNoVowel || low in setOf("ul", "vl", "vi", "li", "il", "iv", "vv", "ii", "rn"))
+        return hasConfusable && (hasNoVowel || low in SUSPECT_TWO_LETTER)
     }
 
     /**
@@ -391,44 +394,64 @@ object HandwritingDisambiguator {
         baseScores: Map<String, Float>,
         clusters: List<GlyphCluster>,
         baseWeight: Float = 1.0f,
-    ): List<String> {
-        if (baseScores.isEmpty()) return emptyList()
+        externalXHeight: Float? = null,
+    ): List<String> = rescore(baseScores, clusters, baseWeight, externalXHeight).keys.toList()
+
+    /**
+     * The same candidates with their new scores, best first.
+     *
+     * @param isWord whether letters spell a word, so that they are no number.
+     */
+    fun rescore(
+        baseScores: Map<String, Float>,
+        clusters: List<GlyphCluster>,
+        baseWeight: Float = 1.0f,
+        externalXHeight: Float? = null,
+        isWord: (String) -> Boolean = { false },
+    ): Map<String, Float> {
+        if (baseScores.isEmpty()) return emptyMap()
         val adjusted = baseScores.toMutableMap()
         val keys = baseScores.keys.toList()
+        // A space takes no strokes.
+        val letters = keys.associateWith { it.lowercase().replace(" ", "") }
 
         // Precompute geometric cues when glyph count matches short token lengths (1..4 chars)
-        val refXHeight = if (clusters.size >= 2) {
-            clusters.minOf { it.bodyBox.height }.coerceAtLeast(18f)
+        val minClusterH = clusters.minOfOrNull { it.bodyBox.height } ?: 40f
+        val maxClusterH = clusters.maxOfOrNull { it.bodyBox.height } ?: 40f
+        val refXHeight = if (externalXHeight != null && externalXHeight >= 18f) {
+            minOf(externalXHeight, minClusterH).coerceAtLeast(18f)
+        } else if (clusters.size >= 2) {
+            minClusterH.coerceAtLeast(18f)
         } else {
             clusters.firstOrNull()?.bodyBox?.height ?: 40f
         }
+        val hasHeightContrast = externalXHeight != null ||
+            (clusters.size >= 2 && maxClusterH >= refXHeight * 1.25f)
         val uvShapes = clusters.map { c ->
             if (c.bodyStrokes.size == 1) classifyUV(c.bodyStrokes.first()) else UVShape(0f, 0f)
         }
-        val ilShapes = clusters.map { c -> classifyIL(c, refXHeight) }
+        val ilShapes = clusters.map { c -> classifyIL(c, refXHeight, hasHeightContrast) }
 
         // Detect whether ANY pair of candidates (or a single short suspect word) involves u/v or i/l
         val hasUVOrILPair = keys.size >= 2 && keys.any { a ->
             keys.any { b -> a != b && isConfusablePair(a, b) }
         }
         val hasShortSingleToken = keys.any { it.length in 2..3 && clusters.size == it.length && it.all { ch -> ch.isLetterOrDigit() } }
+        val hasUndottedNumericAlt = clusters.none { it.dotStrokes.isNotEmpty() } && keys.any { k ->
+            k.length == clusters.size && k.all { it.isDigit() }
+        }
+
+        // Many people leave out the dot, and "in" is far likelier than "ln". Where nothing is a word, only the shape can tell.
+        val hasWord = letters.any { (text, all) -> all.length == clusters.size && all.all { it.isLetter() } && isWord(text) }
+        val ilWeight = if (hasWord) 0.27f else 0.55f
 
         for (cand in keys) {
             var delta = 0f
-            val low = cand.lowercase()
+            val low = letters.getValue(cand)
 
-            // 1. Short word / tech acronym prior (mild, never overrides strong geometry)
-            if (cand.length in 1..4 && cand.all { it.isLetterOrDigit() }) {
-                if (low in COMMON_SHORT_WORDS) {
-                    delta += 0.22f * baseWeight
-                } else if (cand.length == 2 && low !in VALID_SHORT_ABBREVS && low.none { it in "aeiouy" }) {
-                    delta -= 0.18f * baseWeight
-                }
-            }
-
-            // 2. Per-glyph geometric verification for matching-length tokens with u/v/i/l/1/|
-            if ((hasUVOrILPair || hasShortSingleToken) && cand.length == clusters.size && cand.length in 1..5) {
-                for (i in cand.indices) {
+            // Per-glyph geometric verification for matching-length tokens with u/v/i/l/1/|
+            if ((hasUVOrILPair || hasShortSingleToken) && low.length == clusters.size && low.length in 1..5 && !low.all { it.isDigit() }) {
+                for (i in low.indices) {
                     val ch = low[i]
                     val uv = uvShapes[i]
                     val il = ilShapes[i]
@@ -436,16 +459,18 @@ object HandwritingDisambiguator {
                         'u' -> delta += (uv.uScore - uv.vScore) * 0.55f * baseWeight
                         'v' -> delta += (uv.vScore - uv.uScore) * 0.55f * baseWeight
                         'i', 'j' -> {
-                            // Only apply i/l geometry if another candidate OR dot/height makes it ambiguous
-                            val competingL = keys.any { it.length == cand.length && it.lowercase()[i] in charArrayOf('l', '1', '|') }
-                            if (competingL || hasShortSingleToken) {
-                                delta += (il.iScore - il.lScore) * 0.55f * baseWeight
+                            // Never boost dotless 'i' over digit '1' when a pure numeric candidate competes
+                            val competingL = letters.values.any { it.length == low.length && it[i] in charArrayOf('l', '1', '|') }
+                            if ((!hasUndottedNumericAlt || il.hasDotAbove) && (competingL || hasShortSingleToken)) {
+                                delta += (il.iScore - il.lScore) * ilWeight * baseWeight
                             }
                         }
                         'l', '1', '|' -> {
-                            val competingI = keys.any { it.length == cand.length && it.lowercase()[i] in charArrayOf('i', 'j') }
-                            if (competingI || hasShortSingleToken || il.hasDotAbove) {
-                                delta += (il.lScore - il.iScore) * 0.55f * baseWeight
+                            val competingI = letters.values.any { it.length == low.length && it[i] in charArrayOf('i', 'j') }
+                            if ((!hasUndottedNumericAlt || il.hasDotAbove) &&
+                                (competingI || (ch != '1' && hasShortSingleToken) || il.hasDotAbove)
+                            ) {
+                                delta += (il.lScore - il.iScore) * ilWeight * baseWeight
                             }
                         }
                     }
@@ -455,9 +480,44 @@ object HandwritingDisambiguator {
             adjusted[cand] = (adjusted[cand] ?: 0f) + delta
         }
 
-        return adjusted.entries
-            .sortedByDescending { it.value }
-            .map { it.key }
+        val ranked = adjusted.entries.sortedByDescending { it.value }.map { it.key }
+        val best = adjusted.getValue(ranked.first())
+        val order = numberFirst(ranked, clusters, isWord)
+        return order.associateWith { if (it == order.first()) best else adjusted.getValue(it) }
+    }
+
+    /** Digits that are written with the same strokes as a letter. */
+    private val DIGIT_FOR_LETTER = mapOf(
+        'l' to '1', 'I' to '1', 'i' to '1', '|' to '1', 'o' to '0', 'O' to '0', 'z' to '2', 'Z' to '2',
+        's' to '5', 'S' to '5', 'b' to '6', 'B' to '8', 'g' to '9', 'q' to '9',
+    )
+
+    /**
+     * How far apart the start of a stroke and what comes later stay, next to the size of the stroke: 0 for a closed ring.
+     * People close an "o" or leave a small gap, while a "u" is open at the top. Null for strokes that are too short to tell.
+     */
+    fun openness(stroke: InkStroke): Float? {
+        val path = resampleUniform(stroke.points, 48)
+        if (path.size < 48) return null
+        val size = max(path.maxOf { it.x } - path.minOf { it.x }, path.maxOf { it.y } - path.minOf { it.y })
+        if (size <= 0f) return null
+        val half = path.size / 2
+        return (0 until half / 2).minOf { i -> (i + half until path.size).minOf { j -> hypot(path[i].x - path[j].x, path[i].y - path[j].y) } } / size
+    }
+
+    /**
+     * "10" and "lo" are the same strokes. Digits are all equally tall, though, while an "o" is only about half as
+     * tall as an "l". So letters that spell nothing and stand equally tall are a number.
+     */
+    private fun numberFirst(ranked: List<String>, clusters: List<GlyphCluster>, isWord: (String) -> Boolean): List<String> {
+        val top = ranked.first()
+        val low = top.lowercase()
+        if (top.length < 2 || top.length != clusters.size || top.all { it.isDigit() }) return ranked
+        if (low != "io" && (low in COMMON_SHORT_WORDS || isWord(low))) return ranked
+        if (clusters.any { it.dotStrokes.isNotEmpty() }) return ranked
+        if (clusters.minOf { it.bodyBox.height } < 0.7f * clusters.maxOf { it.bodyBox.height }) return ranked
+        val digits = top.map { if (it.isDigit()) it else DIGIT_FOR_LETTER[it] ?: return ranked }.joinToString("")
+        return if (digits in ranked) listOf(digits) + (ranked - digits) else ranked
     }
 
     /** True when two words are identical except at `u`↔`v` or `i`/`j`↔`l`/`1`/`|` positions. */

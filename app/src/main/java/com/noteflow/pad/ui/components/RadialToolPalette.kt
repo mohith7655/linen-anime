@@ -4,616 +4,332 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.noteflow.pad.model.EditorTool
 import com.noteflow.pad.model.ShapeKind
+import com.noteflow.pad.ui.theme.LinenBrand
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+/** What is at a place of the ring that opens when the pen is held still. */
 sealed class RadialHit {
+    /** Nothing. Lifting the pen or tapping there closes the ring. */
     data object None : RadialHit()
+
+    /** The hole that the pen starts in. Lifting it there leaves the ring open. */
     data object Center : RadialHit()
     data class ToolWedge(val tool: EditorTool) : RadialHit()
-    data object UndoWedge : RadialHit()
-    data class FixedColor(val argb: Long) : RadialHit()
     data class CustomPreset(val index: Int) : RadialHit()
     data class ShapeChoice(val kind: ShapeKind) : RadialHit()
 }
 
+/**
+ * Where things are on the ring: tools above, inks below, and a wedge on the left that fans out into shapes. The hand that
+ * holds the pen covers the right. Distances are parts of the ring's radius. Angles are in degrees and go clockwise from the right.
+ */
 object RadialPaletteGeometry {
-    val BOX_SIZE_DP = 372.dp
-    const val CENTER_OFFSET_X = 0.50f
-    const val CENTER_OFFSET_Y = 0.52f
-    const val INNER_R = 0.136f
-    const val OUTER_R = 0.286f
-    const val ARC_MID_R = 0.390f
-    const val ARC_HIT_R = 0.068f
+    val RADIUS = 112.dp
+    const val HOLE = 0.415f
+    const val TOOL_AT = 0.7075f
+    const val INK_AT = 0.725f
+    const val INK_SIZE = 0.119f
+    const val SHAPE_AT = 1.205f
+    const val FAN = 1.42f
+    const val FAN_HALF_DEG = 45f
 
-    // Right/Top-Right Color Arc: White, Blue, Black + 3 top-bar custom circles
-    const val COLOR_ARC_START_DEG = -78f
-    const val COLOR_ARC_STEP_DEG = 25f
+    /** Room around it for the outline and the shadow. */
+    const val MARGIN = 0.06f
 
-    // Symmetrical Left Shapes Arc: Rectangle, Rounded Box, Circle, Triangle, Arrow
-    const val SHAPE_ARC_START_DEG = 122f
-    const val SHAPE_ARC_STEP_DEG = 29f
+    /** A pen that is held always moves a little. Up to here it has not gone anywhere yet. */
+    const val STILL = 0.11f
 
-    val FIXED_COLORS = listOf(
-        0xFFF5F5F7L, // White
-        0xFF3B82F6L, // Blue
-        0xFF141418L, // Black
-    )
+    /** A pen that slides further out than this wants none of it. */
+    private const val REACH = 2.2f
+    private const val TOOL_HALF_DEG = 19f
+    private const val INK_HALF_DEG = 13.5f
+    private const val SHAPE_FIRST_DEG = 213f
+    private const val SHAPE_STEP_DEG = 16.5f
 
-    val SHAPES = listOf(
-        ShapeKind.RECTANGLE,
-        ShapeKind.ROUNDED_RECT,
-        ShapeKind.CIRCLE,
-        ShapeKind.TRIANGLE,
-        ShapeKind.ARROW,
-    )
+    /** The middle of the fan. */
+    const val FAN_DEG = 180f
 
-    val WEDGES = listOf(
-        RadialWedge(EditorTool.BALLPOINT, -90f, isUndo = false),   // Top: Pen
-        RadialWedge(EditorTool.BRUSH, -30f, isUndo = false),       // Top-Right: Brush
-        RadialWedge(EditorTool.HIGHLIGHTER, 30f, isUndo = false),  // Bottom-Right: Highlighter
-        RadialWedge(EditorTool.ERASER, 90f, isUndo = false),       // Bottom: Eraser
-        RadialWedge(null, 150f, isUndo = true),                    // Bottom-Left: Undo
-        RadialWedge(EditorTool.LASSO, -150f, isUndo = false),      // Top-Left: Lasso
-    )
+    /** The tools and their angles. */
+    val TOOLS = listOf(EditorTool.BALLPOINT to -110f, EditorTool.HIGHLIGHTER to -72f, EditorTool.ERASER to -34f)
+    private val INKS = listOf(117f, 90f, 63f)
 
-    /** Shared pixel-exact hit test used by BOTH tap selection and hold-and-slide selection! */
-    fun hitTest(
-        localX: Float,
-        localY: Float,
-        boxSizePx: Float,
-        presetCount: Int,
-        allowOuterCapture: Boolean = true,
-    ): RadialHit {
-        if (boxSizePx <= 0f) return RadialHit.None
-        val cx = boxSizePx * CENTER_OFFSET_X
-        val cy = boxSizePx * CENTER_OFFSET_Y
-        val innerR = boxSizePx * INNER_R
-        val outerR = boxSizePx * OUTER_R
-        val arcMidR = boxSizePx * ARC_MID_R
-        val arcHitR = boxSizePx * ARC_HIT_R
+    /** From top to bottom. */
+    val SHAPES = listOf(ShapeKind.CIRCLE, ShapeKind.RECTANGLE, ShapeKind.TRIANGLE, ShapeKind.ARROW, ShapeKind.ROUNDED_RECT)
 
-        val customCount = presetCount.coerceIn(0, 3)
-        val totalDots = FIXED_COLORS.size + customCount
+    fun inkAngle(index: Int): Float = INKS[index]
 
-        // 1. Check Right Color Arc dots first
-        for (i in 0 until totalDots) {
-            val deg = COLOR_ARC_START_DEG + COLOR_ARC_STEP_DEG * i
-            val rad = deg * (PI / 180.0)
-            val dx = cx + (cos(rad) * arcMidR).toFloat()
-            val dy = cy + (sin(rad) * arcMidR).toFloat()
-            if (hypot(localX - dx, localY - dy) <= arcHitR) {
-                return if (i < FIXED_COLORS.size) {
-                    RadialHit.FixedColor(FIXED_COLORS[i])
-                } else {
-                    RadialHit.CustomPreset(i - FIXED_COLORS.size)
-                }
-            }
+    fun shapeAngle(index: Int): Float = SHAPE_FIRST_DEG - SHAPE_STEP_DEG * index
+
+    /** The part of the ring or of the fan that belongs to [hit], as its first angle and its sweep. */
+    fun sectorOf(hit: RadialHit): Pair<Float, Float>? = when (hit) {
+        is RadialHit.ToolWedge -> TOOLS.firstOrNull { it.first == hit.tool }?.let { it.second - TOOL_HALF_DEG to 2 * TOOL_HALF_DEG }
+        is RadialHit.CustomPreset -> INKS.getOrNull(hit.index)?.let { it - INK_HALF_DEG to 2 * INK_HALF_DEG }
+        is RadialHit.ShapeChoice -> SHAPES.indexOf(hit.kind).takeIf { it >= 0 }?.let { i ->
+            val from = if (i == SHAPES.lastIndex) FAN_DEG - FAN_HALF_DEG else shapeAngle(i) - SHAPE_STEP_DEG / 2
+            val to = if (i == 0) FAN_DEG + FAN_HALF_DEG else shapeAngle(i) + SHAPE_STEP_DEG / 2
+            from to to - from
         }
-
-        // 2. Check Left Shapes Arc icons
-        for (i in SHAPES.indices) {
-            val deg = SHAPE_ARC_START_DEG + SHAPE_ARC_STEP_DEG * i
-            val rad = deg * (PI / 180.0)
-            val dx = cx + (cos(rad) * arcMidR).toFloat()
-            val dy = cy + (sin(rad) * arcMidR).toFloat()
-            if (hypot(localX - dx, localY - dy) <= arcHitR) {
-                return RadialHit.ShapeChoice(SHAPES[i])
-            }
-        }
-
-        val dist = hypot(localX - cx, localY - cy)
-        if (dist < innerR) return RadialHit.Center
-
-        // 3. If dragging beyond outerR into either side arc span, snap smoothly to nearest dot/shape!
-        if (dist > outerR + boxSizePx * 0.03f && allowOuterCapture && dist <= boxSizePx * 0.68f) {
-            val rawDeg = (atan2(localY - cy, localX - cx) * (180.0 / PI)).toFloat()
-            val colorEndDeg = COLOR_ARC_START_DEG + COLOR_ARC_STEP_DEG * (totalDots - 1)
-            if (rawDeg in (COLOR_ARC_START_DEG - 12f)..(colorEndDeg + 12f)) {
-                val nearest = ((rawDeg - COLOR_ARC_START_DEG) / COLOR_ARC_STEP_DEG).roundToInt().coerceIn(0, totalDots - 1)
-                return if (nearest < FIXED_COLORS.size) {
-                    RadialHit.FixedColor(FIXED_COLORS[nearest])
-                } else {
-                    RadialHit.CustomPreset(nearest - FIXED_COLORS.size)
-                }
-            }
-            val posDeg = if (rawDeg < 0f) rawDeg + 360f else rawDeg
-            val shapeEndDeg = SHAPE_ARC_START_DEG + SHAPE_ARC_STEP_DEG * SHAPES.lastIndex
-            if (posDeg in (SHAPE_ARC_START_DEG - 12f)..(shapeEndDeg + 12f)) {
-                val nearest = ((posDeg - SHAPE_ARC_START_DEG) / SHAPE_ARC_STEP_DEG).roundToInt().coerceIn(0, SHAPES.lastIndex)
-                return RadialHit.ShapeChoice(SHAPES[nearest])
-            }
-        }
-
-        // 4. Inner 6-wedge ring
-        val maxRing = if (allowOuterCapture) boxSizePx * 0.68f else outerR + 6f
-        if (dist in innerR..maxRing) {
-            var angleDeg = (atan2(localY - cy, localX - cx) * (180.0 / PI)).toFloat()
-            if (angleDeg < -120f) angleDeg += 360f
-            val idx = ((angleDeg + 120f) / 60f).toInt().coerceIn(0, 5)
-            val chosen = WEDGES[idx]
-            return if (chosen.isUndo) RadialHit.UndoWedge else RadialHit.ToolWedge(chosen.tool!!)
-        }
-
-        return RadialHit.None
+        else -> null
     }
+
+    /** The ring opens around the pen, but always inside [width] by [height]. Tells where its center is. */
+    fun place(penX: Float, penY: Float, width: Float, height: Float, radius: Float): Offset {
+        val plain = radius * (1f + MARGIN)
+        val fan = radius * (FAN + MARGIN)
+        return Offset(penX.coerceIn(fan, maxOf(fan, width - plain)), penY.coerceIn(plain, maxOf(plain, height - plain)))
+    }
+
+    /** The upper left corner of the ring, with its fan and its shadow. */
+    fun corner(center: Offset, radius: Float): Offset = center - Offset(radius * (FAN + MARGIN), radius * (1f + MARGIN))
+
+    /**
+     * What is [dx], [dy] away from the center. Both are in the unit of [radius]. For a pen that is [sliding] only the
+     * direction counts once it has left the hole, so that a quick flick is enough.
+     */
+    fun hitTest(dx: Float, dy: Float, radius: Float, presetCount: Int, sliding: Boolean): RadialHit {
+        if (radius <= 0f) return RadialHit.None
+        val far = hypot(dx, dy) / radius
+        if (far < HOLE) return RadialHit.Center
+        if (sliding && far > REACH) return RadialHit.None
+
+        val deg = degrees(dx, dy)
+        // Left of the pen, where the angles go from 180 to -180
+        val fanDeg = if (deg < 0f) deg + 360f else deg
+        if (abs(fanDeg - FAN_DEG) <= FAN_HALF_DEG) {
+            if (!sliding && far > FAN + MARGIN) return RadialHit.None
+            val i = ((SHAPE_FIRST_DEG - fanDeg) / SHAPE_STEP_DEG).roundToInt().coerceIn(0, SHAPES.lastIndex)
+            return RadialHit.ShapeChoice(SHAPES[i])
+        }
+        if (!sliding && far > 1f + MARGIN) return RadialHit.None
+
+        TOOLS.firstOrNull { abs(it.second - deg) <= TOOL_HALF_DEG }?.let { return RadialHit.ToolWedge(it.first) }
+        val ink = INKS.indexOfFirst { abs(it - deg) <= INK_HALF_DEG }
+        return if (ink in 0 until presetCount) RadialHit.CustomPreset(ink) else RadialHit.None
+    }
+
+    private fun degrees(x: Float, y: Float): Float = (atan2(y, x) * (180.0 / PI)).toFloat()
 }
 
-data class RadialWedge(
-    val tool: EditorTool?,
-    val centerDeg: Float,
-    val isUndo: Boolean,
-)
-
 /**
- * Symmetrical Concept 2 floating radial palette:
- *  - Center 6-wedge ring: Pen · Brush · Highlighter · Eraser · Undo · Lasso
- *  - Right curved arc: White · Blue · Black | 3 live top-bar custom color circles
- *  - Left curved arc: Rectangle · Rounded Box · Circle · Triangle · Arrow
- *  - Supports BOTH hold-and-slide flick selection AND lift-then-tap!
- *  - Intentionally NO Beautify pill on this ring.
+ * The ring of quick tools around a pen that is held still: pen, marker and eraser, the three inks of the bar, and shapes in a
+ * fan on the left, where no hand covers them. Slide to something and lift the pen, or lift it first and then tap.
  */
 @Composable
 fun RadialToolPalette(
     activeTool: EditorTool,
     presetColors: List<Long>,
-    selectedPresetIdx: Int,
+    selectedPresetIdx: Int?,
+    strokeColor: Color,
+    strokeWidth: Dp,
     hoveredHit: RadialHit,
-    onSelectTool: (EditorTool) -> Unit,
-    onUndo: () -> Unit,
-    onSelectFixedColor: (Long) -> Unit,
-    onSelectPresetIndex: (Int) -> Unit,
-    onInsertShape: (ShapeKind) -> Unit,
+    onPick: (RadialHit) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var visible by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { visible = true }
-    val scale by animateFloatAsState(
-        targetValue = if (visible) 1f else 0.72f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 480f),
-        label = "radial_scale",
-    )
-    val alpha by animateFloatAsState(
-        targetValue = if (visible) 1f else 0f,
-        animationSpec = spring(stiffness = 520f),
-        label = "radial_alpha",
-    )
+    var opened by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { opened = true }
+    val grown by animateFloatAsState(if (opened) 1f else 0.78f, spring(dampingRatio = 0.74f, stiffness = 520f), label = "ring_size")
+    val shown by animateFloatAsState(if (opened) 1f else 0f, spring(stiffness = 700f), label = "ring_alpha")
 
-    val wedges = RadialPaletteGeometry.WEDGES
-    val fixedColors = RadialPaletteGeometry.FIXED_COLORS
-    val shapes = RadialPaletteGeometry.SHAPES
-    val customSlots = listOf(0, 1, 2).filter { it < presetColors.size }
-    val totalDots = fixedColors.size + customSlots.size
+    val geometry = RadialPaletteGeometry
+    val fanSide = geometry.FAN + geometry.MARGIN
+    val plainSide = 1f + geometry.MARGIN
+    val box = DpSize(geometry.RADIUS * (fanSide + plainSide), geometry.RADIUS * (2 * plainSide))
+    val pick by rememberUpdatedState(onPick)
+    val dismiss by rememberUpdatedState(onDismiss)
 
-    val colorStartDeg = RadialPaletteGeometry.COLOR_ARC_START_DEG
-    val colorStepDeg = RadialPaletteGeometry.COLOR_ARC_STEP_DEG
-    val colorEndDeg = colorStartDeg + colorStepDeg * (totalDots - 1)
-
-    val shapeStartDeg = RadialPaletteGeometry.SHAPE_ARC_START_DEG
-    val shapeStepDeg = RadialPaletteGeometry.SHAPE_ARC_STEP_DEG
-    val shapeEndDeg = shapeStartDeg + shapeStepDeg * shapes.lastIndex
-
-    Box(
+    Canvas(
         modifier = modifier
-            .size(RadialPaletteGeometry.BOX_SIZE_DP)
+            .size(box)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                this.alpha = alpha
+                scaleX = grown
+                scaleY = grown
+                alpha = shown
+                transformOrigin = TransformOrigin(fanSide / (fanSide + plainSide), 0.5f)
             }
-            .pointerInput(activeTool, selectedPresetIdx, presetColors.toList()) {
+            .semantics { contentDescription = "Tool ring" }
+            .pointerInput(presetColors.size) {
+                val r = geometry.RADIUS.toPx()
                 detectTapGestures { tap ->
-                    when (val hit = RadialPaletteGeometry.hitTest(tap.x, tap.y, size.width.toFloat(), presetColors.size, allowOuterCapture = false)) {
-                        is RadialHit.FixedColor -> onSelectFixedColor(hit.argb)
-                        is RadialHit.CustomPreset -> onSelectPresetIndex(hit.index)
-                        is RadialHit.ShapeChoice -> onInsertShape(hit.kind)
-                        is RadialHit.ToolWedge -> onSelectTool(hit.tool)
-                        is RadialHit.UndoWedge -> onUndo()
-                        RadialHit.Center, RadialHit.None -> onDismiss()
-                    }
+                    val hit = geometry.hitTest(tap.x - r * fanSide, tap.y - r * plainSide, r, presetColors.size, sliding = false)
+                    if (hit == RadialHit.Center || hit == RadialHit.None) dismiss() else pick(hit)
                 }
             },
     ) {
-        Canvas(modifier = Modifier.size(RadialPaletteGeometry.BOX_SIZE_DP)) {
-            val cx = size.width * RadialPaletteGeometry.CENTER_OFFSET_X
-            val cy = size.height * RadialPaletteGeometry.CENTER_OFFSET_Y
-            val center = Offset(cx, cy)
-            val innerR = size.width * RadialPaletteGeometry.INNER_R
-            val outerR = size.width * RadialPaletteGeometry.OUTER_R
-            val midR = (innerR + outerR) * 0.5f
+        val r = geometry.RADIUS.toPx()
+        val c = Offset(r * fanSide, r * plainSide)
+        val line = 2.dp.toPx()
+        val edge = Stroke(width = line, join = StrokeJoin.Round, cap = StrokeCap.Round)
+        fun at(deg: Float, far: Float): Offset {
+            val a = deg * (PI / 180.0)
+            return Offset(c.x + (cos(a) * r * far).toFloat(), c.y + (sin(a) * r * far).toFloat())
+        }
+        val rim = Rect(c, r)
+        val hole = Rect(c, r * geometry.HOLE)
+        val fanRim = Rect(c, r * geometry.FAN)
 
-            val arcMidR = size.width * RadialPaletteGeometry.ARC_MID_R
-            val arcTrackStroke = size.width * 0.112f
-            val dotRadius = size.width * 0.036f
-            val arcRect = Rect(cx - arcMidR, cy - arcMidR, cx + arcMidR, cy + arcMidR)
+        /** A piece between two circles. */
+        fun sector(from: Float, sweep: Float, inner: Rect, outer: Rect) = Path().apply {
+            arcTo(outer, from, sweep, forceMoveTo = true)
+            arcTo(inner, from + sweep, -sweep, forceMoveTo = false)
+            close()
+        }
 
-            // === LEFT CURVED SHAPES ARC CAPSULE ===
-            drawCapsuleArc(arcRect, shapeStartDeg, shapeEndDeg - shapeStartDeg, arcTrackStroke)
+        val fanWide = 2 * geometry.FAN_HALF_DEG
+        val fanFrom = geometry.FAN_DEG - geometry.FAN_HALF_DEG
+        val sheet = Path().apply {
+            fillType = PathFillType.EvenOdd
+            arcTo(rim, fanFrom + fanWide, 360f - fanWide, forceMoveTo = true)
+            arcTo(fanRim, fanFrom, fanWide, forceMoveTo = false)
+            close()
+            addOval(hole)
+        }
 
-            val shapeIconSize = size.width * 0.044f
-            for (i in shapes.indices) {
-                val kind = shapes[i]
-                val deg = shapeStartDeg + shapeStepDeg * i
-                val rad = deg * (PI / 180.0)
-                val sc = Offset(
-                    x = cx + (cos(rad) * arcMidR).toFloat(),
-                    y = cy + (sin(rad) * arcMidR).toFloat(),
-                )
-                val isHoveredShape = hoveredHit is RadialHit.ShapeChoice && hoveredHit.kind == kind
-                if (isHoveredShape) {
-                    drawCircle(
-                        color = Color(0xCC3B82F6),
-                        radius = dotRadius * 1.48f,
-                        center = sc,
-                    )
-                    drawCircle(
-                        color = Color(0xFF93C5FD),
-                        radius = dotRadius * 1.48f,
-                        center = sc,
-                        style = Stroke(width = 2.2f),
-                    )
-                }
-                val sColor = if (isHoveredShape) Color.White else Color(0xFFE5E5E7)
-                drawMiniShapeIcon(kind, sc, shapeIconSize, sColor)
-            }
+        // The paper
+        translate(left = line, top = 3.dp.toPx()) { drawPath(sheet, LinenBrand.Sumi.copy(alpha = 0.14f)) }
+        drawPath(sheet, LinenBrand.Paper)
+        drawPath(sector(fanFrom, fanWide, hole, rim), LinenBrand.SlateSoft)
+        geometry.sectorOf(hoveredHit)?.let { (from, sweep) ->
+            val isShape = hoveredHit is RadialHit.ShapeChoice
+            drawPath(sector(from, sweep, if (isShape) rim else hole, if (isShape) fanRim else rim), LinenBrand.SlateSoft)
+        }
 
-            // === RIGHT CURVED COLOR ARC CAPSULE ===
-            drawCapsuleArc(arcRect, colorStartDeg, colorEndDeg - colorStartDeg, arcTrackStroke)
+        // The ink lines
+        drawCircle(LinenBrand.Sumi, radius = rim.width / 2, center = c, style = edge)
+        drawCircle(LinenBrand.Sumi, radius = hole.width / 2, center = c, style = edge)
+        val fan = Path().apply {
+            val from = at(fanFrom, geometry.HOLE)
+            val corner = at(fanFrom, geometry.FAN)
+            val to = at(fanFrom + fanWide, geometry.HOLE)
+            moveTo(from.x, from.y)
+            lineTo(corner.x, corner.y)
+            arcTo(fanRim, fanFrom, fanWide, forceMoveTo = false)
+            lineTo(to.x, to.y)
+        }
+        drawPath(fan, LinenBrand.Sumi, style = edge)
 
-            if (customSlots.isNotEmpty()) {
-                val sepDeg = colorStartDeg + colorStepDeg * (fixedColors.size - 0.5f)
-                val sepRad = sepDeg * (PI / 180.0)
-                val rIn = arcMidR - arcTrackStroke * 0.34f
-                val rOut = arcMidR + arcTrackStroke * 0.34f
-                drawLine(
-                    color = Color(0xFF5A5A62),
-                    start = Offset(cx + (cos(sepRad) * rIn).toFloat(), cy + (sin(sepRad) * rIn).toFloat()),
-                    end = Offset(cx + (cos(sepRad) * rOut).toFloat(), cy + (sin(sepRad) * rOut).toFloat()),
-                    strokeWidth = 2f,
-                    cap = StrokeCap.Round,
-                )
-            }
+        // A stroke of the pen as it is set now
+        val sample = Path().apply {
+            val from = at(189f, 0.28f)
+            val bend = at(187.5f, 0.47f)
+            val to = at(195.5f, 0.645f)
+            moveTo(from.x, from.y)
+            quadraticTo(bend.x, bend.y, to.x, to.y)
+        }
+        val wide = strokeWidth.coerceIn(1.6.dp, 9.dp).toPx()
+        if (strokeColor.luminance() > 0.62f) drawPath(sample, LinenBrand.Sumi, style = Stroke(wide + line * 1.2f, cap = StrokeCap.Round))
+        drawPath(sample, strokeColor, style = Stroke(wide, cap = StrokeCap.Round))
 
-            val activeColorArgb = presetColors.getOrNull(selectedPresetIdx) ?: 0xFFF5F5F7L
-            for (i in 0 until totalDots) {
-                val deg = colorStartDeg + colorStepDeg * i
-                val rad = deg * (PI / 180.0)
-                val dotCenter = Offset(
-                    x = cx + (cos(rad) * arcMidR).toFloat(),
-                    y = cy + (sin(rad) * arcMidR).toFloat(),
-                )
-                val isFixed = i < fixedColors.size
-                val dotArgb = if (isFixed) fixedColors[i] else presetColors[customSlots[i - fixedColors.size]]
-                val customSlotIdx = if (!isFixed) customSlots[i - fixedColors.size] else -1
-                val isSelectedCustom = !isFixed && customSlotIdx == selectedPresetIdx
-                val isActiveMatch = isFixed && (dotArgb and 0xFFFFFFL) == (activeColorArgb and 0xFFFFFFL)
-                val isHoveredDot = (isFixed && hoveredHit is RadialHit.FixedColor && hoveredHit.argb == dotArgb) ||
-                    (!isFixed && hoveredHit is RadialHit.CustomPreset && hoveredHit.index == customSlotIdx)
-
-                val drawR = if (isHoveredDot) dotRadius * 1.25f else dotRadius
-                if (isHoveredDot) {
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.88f),
-                        radius = drawR + 4.2f,
-                        center = dotCenter,
-                        style = Stroke(width = 3.1f),
-                    )
-                } else if (isSelectedCustom) {
-                    drawCircle(
-                        brush = Brush.sweepGradient(
-                            colors = listOf(
-                                Color(0xFFFF5F6D),
-                                Color(0xFFFFC371),
-                                Color(0xFF4ADE80),
-                                Color(0xFF38BDF8),
-                                Color(0xFFA78BFA),
-                                Color(0xFFFF5F6D),
-                            ),
-                            center = dotCenter,
-                        ),
-                        radius = drawR + 4.2f,
-                        center = dotCenter,
-                    )
-                    drawCircle(color = Color(0xFF2B2B30), radius = drawR + 1.8f, center = dotCenter)
-                } else if (isActiveMatch) {
-                    drawCircle(
-                        color = Color(0xFF60A5FA),
-                        radius = drawR + 3.4f,
-                        center = dotCenter,
-                        style = Stroke(width = 2.4f),
-                    )
-                }
-
-                drawCircle(color = Color(dotArgb.toInt()), radius = drawR, center = dotCenter)
-                val c = Color(dotArgb.toInt())
-                if ((c.red + c.green + c.blue) < 0.45f) {
-                    drawCircle(color = Color(0xFF7B7B84), radius = drawR, center = dotCenter, style = Stroke(width = 1.6f))
+        // Tools, turned towards the middle or away from it
+        val unit = r * 0.47f / FIGURE_HEIGHT
+        for ((tool, deg) in geometry.TOOLS) {
+            val spot = at(deg, geometry.TOOL_AT)
+            val turn = if (tool == EditorTool.BALLPOINT) deg - 90f else deg + 90f
+            if (tool == activeTool) {
+                rotate(degrees = deg + 90f, pivot = spot) {
+                    val frame = Size(r * 0.27f, r * 0.49f)
+                    val corner = CornerRadius(r * 0.1f, r * 0.1f)
+                    val from = Offset(spot.x - frame.width / 2, spot.y - frame.height / 2)
+                    drawRoundRect(LinenBrand.SlateSoft, from, frame, corner)
+                    drawRoundRect(LinenBrand.Slate, from, frame, corner, style = Stroke(line))
                 }
             }
-
-            // === INNER 6-WEDGE RADIAL RING ===
-            drawCircle(color = Color.Black.copy(alpha = 0.48f), radius = outerR + 3f, center = Offset(cx, cy + 6f))
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0xFF222226), Color(0xFF2F2F34), Color(0xFF28282C)),
-                    center = center,
-                    radius = outerR,
-                ),
-                radius = outerR,
-                center = center,
-            )
-
-            wedges.forEach { w ->
-                val isSelected = !w.isUndo && w.tool == activeTool
-                val isHoveredWedge = (w.isUndo && hoveredHit is RadialHit.UndoWedge) ||
-                    (!w.isUndo && hoveredHit is RadialHit.ToolWedge && hoveredHit.tool == w.tool)
-                if (isSelected || isHoveredWedge) {
-                    val startRad = (w.centerDeg - 30f) * (PI / 180.0)
-                    val endRad = (w.centerDeg + 30f) * (PI / 180.0)
-                    val iconCenter = Offset(
-                        x = cx + (cos(w.centerDeg * (PI / 180.0)) * midR).toFloat(),
-                        y = cy + (sin(w.centerDeg * (PI / 180.0)) * midR).toFloat(),
-                    )
-                    val wedgePath = Path().apply {
-                        arcTo(Rect(cx - outerR, cy - outerR, cx + outerR, cy + outerR), w.centerDeg - 30f, 60f, true)
-                        lineTo(cx + (cos(endRad) * innerR).toFloat(), cy + (sin(endRad) * innerR).toFloat())
-                        arcTo(Rect(cx - innerR, cy - innerR, cx + innerR, cy + innerR), w.centerDeg + 30f, -60f, false)
-                        lineTo(cx + (cos(startRad) * outerR).toFloat(), cy + (sin(startRad) * outerR).toFloat())
-                        close()
-                    }
-                    val glowColors = if (isHoveredWedge) {
-                        listOf(Color(0xEE60A5FA), Color(0x883B82F6), Color(0x442563EB))
-                    } else {
-                        listOf(Color(0xAA3B82F6), Color(0x442563EB), Color(0x181D4ED8))
-                    }
-                    drawPath(
-                        path = wedgePath,
-                        brush = Brush.radialGradient(colors = glowColors, center = iconCenter, radius = (outerR - innerR) * 0.96f),
-                    )
-                    drawPath(
-                        path = wedgePath,
-                        color = if (isHoveredWedge) Color(0xFF93C5FD) else Color(0x8860A5FA),
-                        style = Stroke(width = if (isHoveredWedge) 2.4f else 1.6f),
-                    )
-                }
+            val size = if ((hoveredHit as? RadialHit.ToolWedge)?.tool == tool) unit * 1.1f else unit
+            withTransform({
+                translate(left = spot.x - FIGURE_WIDTH / 2 * size, top = spot.y - FIGURE_HEIGHT / 2 * size)
+                rotate(degrees = turn, pivot = Offset(FIGURE_WIDTH / 2 * size, FIGURE_HEIGHT / 2 * size))
+                // The clip of the pen is on its upper side.
+                if (tool == EditorTool.BALLPOINT) scale(scaleX = -1f, scaleY = 1f, pivot = Offset(FIGURE_WIDTH / 2 * size, 0f))
+                scale(scaleX = size, scaleY = size, pivot = Offset.Zero)
+            }) {
+                // The pen points down, and a face that lies on its side looks wrong.
+                val upright = tool != EditorTool.BALLPOINT && abs(deg + 90f) <= 45f
+                drawToolFigure(tool, ink = strokeColor.copy(alpha = 1f), showFace = upright)
             }
+        }
 
-            drawCircle(color = Color(0xEE18181B), radius = innerR, center = center)
+        // Inks
+        for (i in 0 until minOf(3, presetColors.size)) {
+            val dot = r * geometry.INK_SIZE * if ((hoveredHit as? RadialHit.CustomPreset)?.index == i) 1.12f else 1f
+            drawInkOrb(at(geometry.inkAngle(i), geometry.INK_AT), dot, Color(presetColors[i].toInt()), selected = i == selectedPresetIdx, line = line * 0.9f)
+        }
 
-            for (k in 0 until 6) {
-                val sepRad = (-120f + k * 60f) * (PI / 180.0)
-                drawLine(
-                    color = Color(0xFF4B4B52),
-                    start = Offset(cx + (cos(sepRad) * innerR).toFloat(), cy + (sin(sepRad) * innerR).toFloat()),
-                    end = Offset(cx + (cos(sepRad) * outerR).toFloat(), cy + (sin(sepRad) * outerR).toFloat()),
-                    strokeWidth = 1.4f,
-                )
-            }
-
-            drawCircle(color = Color(0xFF56565E), radius = outerR, center = center, style = Stroke(width = 1.6f))
-            drawCircle(color = Color(0xFF4C4C54), radius = innerR, center = center, style = Stroke(width = 1.4f))
-
-            drawCircle(color = Color.White, radius = size.width * 0.023f, center = center)
-            drawCircle(color = Color(0xFF5B5B63), radius = size.width * 0.015f, center = center)
-
-            val iconScale = size.width * 0.052f
-            wedges.forEach { w ->
-                val rad = w.centerDeg * (PI / 180.0)
-                val ic = Offset(
-                    x = cx + (cos(rad) * midR).toFloat(),
-                    y = cy + (sin(rad) * midR).toFloat(),
-                )
-                val isSelected = !w.isUndo && w.tool == activeTool
-                val isHoveredWedge = (w.isUndo && hoveredHit is RadialHit.UndoWedge) ||
-                    (!w.isUndo && hoveredHit is RadialHit.ToolWedge && hoveredHit.tool == w.tool)
-                val tint = if (isHoveredWedge) Color.White else if (isSelected) Color(0xFFE0F2FE) else Color(0xFFE5E5E7)
-                when {
-                    w.isUndo -> drawUndoIcon(ic, iconScale, tint)
-                    w.tool == EditorTool.BALLPOINT -> drawPenNibIcon(ic, iconScale, tint)
-                    w.tool == EditorTool.BRUSH -> drawBrushIcon(ic, iconScale, tint)
-                    w.tool == EditorTool.HIGHLIGHTER -> drawHighlighterIcon(ic, iconScale, tint)
-                    w.tool == EditorTool.ERASER -> drawEraserIcon(ic, iconScale, tint)
-                    w.tool == EditorTool.LASSO -> drawLassoIcon(ic, iconScale, tint)
-                }
-            }
+        // Shapes
+        geometry.SHAPES.forEachIndexed { i, kind ->
+            val spot = at(geometry.shapeAngle(i), geometry.SHAPE_AT)
+            val isHovered = (hoveredHit as? RadialHit.ShapeChoice)?.kind == kind
+            drawShapeIcon(kind, spot, r * if (isHovered) 0.108f else 0.096f, LinenBrand.Sumi, line)
         }
     }
 }
 
-private fun DrawScope.drawCapsuleArc(rect: Rect, startDeg: Float, sweepDeg: Float, trackStroke: Float) {
-    drawArc(
-        color = Color.Black.copy(alpha = 0.42f),
-        startAngle = startDeg,
-        sweepAngle = sweepDeg,
-        useCenter = false,
-        topLeft = Offset(rect.left, rect.top + 5f),
-        size = Size(rect.width, rect.height),
-        style = Stroke(width = trackStroke + 3f, cap = StrokeCap.Round),
-    )
-    drawArc(
-        color = Color(0xFF4F4F56),
-        startAngle = startDeg,
-        sweepAngle = sweepDeg,
-        useCenter = false,
-        topLeft = rect.topLeft,
-        size = Size(rect.width, rect.height),
-        style = Stroke(width = trackStroke + 2.5f, cap = StrokeCap.Round),
-    )
-    drawArc(
-        color = Color(0xFF2B2B30),
-        startAngle = startDeg,
-        sweepAngle = sweepDeg,
-        useCenter = false,
-        topLeft = rect.topLeft,
-        size = Size(rect.width, rect.height),
-        style = Stroke(width = trackStroke, cap = StrokeCap.Round),
-    )
-}
-
-private fun DrawScope.drawMiniShapeIcon(kind: ShapeKind, c: Offset, r: Float, color: Color) {
-    val stroke = Stroke(width = 2.6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+/** The outline of a shape. [half] is half of its size, in pixels. */
+private fun DrawScope.drawShapeIcon(kind: ShapeKind, c: Offset, half: Float, color: Color, line: Float) {
+    val style = Stroke(width = line, cap = StrokeCap.Round, join = StrokeJoin.Round)
     when (kind) {
-        ShapeKind.RECTANGLE -> {
-            drawRect(color = color, topLeft = Offset(c.x - r * 0.72f, c.y - r * 0.54f), size = Size(r * 1.44f, r * 1.08f), style = stroke)
-        }
-        ShapeKind.ROUNDED_RECT -> {
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(c.x - r * 0.72f, c.y - r * 0.54f),
-                size = Size(r * 1.44f, r * 1.08f),
-                cornerRadius = CornerRadius(r * 0.34f, r * 0.34f),
-                style = stroke,
-            )
-        }
-        ShapeKind.CIRCLE -> {
-            drawCircle(color = color, radius = r * 0.66f, center = c, style = stroke)
-        }
+        ShapeKind.CIRCLE -> drawCircle(color, radius = half, center = c, style = style)
+        ShapeKind.RECTANGLE -> drawRoundRect(color, Offset(c.x - half * 0.94f, c.y - half * 0.94f), Size(half * 1.88f, half * 1.88f), CornerRadius(line, line), style = style)
+        ShapeKind.ROUNDED_RECT -> drawRoundRect(color, Offset(c.x - half * 1.05f, c.y - half * 0.76f), Size(half * 2.1f, half * 1.52f), CornerRadius(half * 0.5f, half * 0.5f), style = style)
         ShapeKind.TRIANGLE -> {
-            val tri = Path().apply {
-                moveTo(c.x, c.y - r * 0.68f)
-                lineTo(c.x + r * 0.74f, c.y + r * 0.56f)
-                lineTo(c.x - r * 0.74f, c.y + r * 0.56f)
+            val triangle = Path().apply {
+                moveTo(c.x, c.y - half * 0.92f)
+                lineTo(c.x + half, c.y + half * 0.84f)
+                lineTo(c.x - half, c.y + half * 0.84f)
                 close()
             }
-            drawPath(tri, color = color, style = stroke)
+            drawPath(triangle, color, style = style)
         }
         ShapeKind.ARROW -> {
-            val sx = c.x - r * 0.62f
-            val sy = c.y + r * 0.58f
-            val ex = c.x + r * 0.62f
-            val ey = c.y - r * 0.58f
-            drawLine(color, Offset(sx, sy), Offset(ex, ey), strokeWidth = 2.6f, cap = StrokeCap.Round)
-            drawLine(color, Offset(ex, ey), Offset(ex - r * 0.56f, ey), strokeWidth = 2.6f, cap = StrokeCap.Round)
-            drawLine(color, Offset(ex, ey), Offset(ex, ey + r * 0.56f), strokeWidth = 2.6f, cap = StrokeCap.Round)
+            val arrow = Path().apply {
+                moveTo(c.x - half, c.y)
+                lineTo(c.x + half, c.y)
+                moveTo(c.x + half * 0.32f, c.y - half * 0.66f)
+                lineTo(c.x + half, c.y)
+                lineTo(c.x + half * 0.32f, c.y + half * 0.66f)
+            }
+            drawPath(arrow, color, style = style)
         }
-        ShapeKind.LINE -> {
-            drawLine(color, Offset(c.x - r * 0.66f, c.y + r * 0.52f), Offset(c.x + r * 0.66f, c.y - r * 0.52f), strokeWidth = 2.6f, cap = StrokeCap.Round)
-        }
+        ShapeKind.LINE -> drawLine(color, Offset(c.x - half, c.y), Offset(c.x + half, c.y), strokeWidth = line, cap = StrokeCap.Round)
     }
-}
-
-private fun DrawScope.drawPenNibIcon(c: Offset, r: Float, color: Color) {
-    rotate(degrees = 38f, pivot = c) {
-        val nib = Path().apply {
-            moveTo(c.x, c.y - r * 1.05f)
-            lineTo(c.x + r * 0.62f, c.y - r * 0.05f)
-            lineTo(c.x + r * 0.34f, c.y + r * 0.68f)
-            lineTo(c.x - r * 0.34f, c.y + r * 0.68f)
-            lineTo(c.x - r * 0.62f, c.y - r * 0.05f)
-            close()
-        }
-        drawPath(nib, color = color, style = Stroke(2.6f, join = StrokeJoin.Round, cap = StrokeCap.Round))
-        drawLine(color, Offset(c.x, c.y - r * 0.96f), Offset(c.x, c.y - r * 0.02f), strokeWidth = 2.2f)
-        drawCircle(color, radius = r * 0.14f, center = Offset(c.x, c.y + r * 0.06f))
-        drawLine(color, Offset(c.x - r * 0.44f, c.y + r * 0.92f), Offset(c.x + r * 0.44f, c.y + r * 0.92f), strokeWidth = 2.8f, cap = StrokeCap.Round)
-    }
-}
-
-private fun DrawScope.drawBrushIcon(c: Offset, r: Float, color: Color) {
-    rotate(degrees = 42f, pivot = c) {
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(c.x - r * 0.16f, c.y - r * 1.05f),
-            size = Size(r * 0.32f, r * 1.15f),
-            cornerRadius = CornerRadius(r * 0.16f, r * 0.16f),
-            style = Stroke(2.4f),
-        )
-        val bristles = Path().apply {
-            moveTo(c.x - r * 0.30f, c.y + r * 0.15f)
-            quadraticTo(c.x - r * 0.45f, c.y + r * 0.72f, c.x, c.y + r * 1.06f)
-            quadraticTo(c.x + r * 0.45f, c.y + r * 0.72f, c.x + r * 0.30f, c.y + r * 0.15f)
-            close()
-        }
-        drawPath(bristles, color = color, style = Stroke(2.4f, join = StrokeJoin.Round))
-    }
-}
-
-private fun DrawScope.drawHighlighterIcon(c: Offset, r: Float, color: Color) {
-    rotate(degrees = 38f, pivot = c) {
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(c.x - r * 0.44f, c.y - r * 0.75f),
-            size = Size(r * 0.88f, r * 1.05f),
-            cornerRadius = CornerRadius(r * 0.18f, r * 0.18f),
-            style = Stroke(2.5f),
-        )
-        val tip = Path().apply {
-            moveTo(c.x - r * 0.28f, c.y + r * 0.30f)
-            lineTo(c.x + r * 0.28f, c.y + r * 0.30f)
-            lineTo(c.x + r * 0.28f, c.y + r * 0.72f)
-            lineTo(c.x - r * 0.28f, c.y + r * 0.96f)
-            close()
-        }
-        drawPath(tip, color = color, style = Stroke(2.4f, join = StrokeJoin.Round))
-    }
-}
-
-private fun DrawScope.drawEraserIcon(c: Offset, r: Float, color: Color) {
-    rotate(degrees = -35f, pivot = c) {
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(c.x - r * 0.72f, c.y - r * 0.48f),
-            size = Size(r * 1.44f, r * 0.96f),
-            cornerRadius = CornerRadius(r * 0.22f, r * 0.22f),
-            style = Stroke(2.5f),
-        )
-        drawLine(color, Offset(c.x - r * 0.08f, c.y - r * 0.46f), Offset(c.x - r * 0.08f, c.y + r * 0.46f), strokeWidth = 2.3f)
-    }
-    drawLine(color.copy(alpha = 0.8f), Offset(c.x - r * 0.22f, c.y + r * 0.82f), Offset(c.x + r * 0.76f, c.y + r * 0.82f), strokeWidth = 2.4f, cap = StrokeCap.Round)
-}
-
-private fun DrawScope.drawUndoIcon(c: Offset, r: Float, color: Color) {
-    val arc = Path().apply {
-        moveTo(c.x - r * 0.68f, c.y - r * 0.14f)
-        lineTo(c.x + r * 0.16f, c.y - r * 0.14f)
-        quadraticTo(c.x + r * 0.82f, c.y - r * 0.14f, c.x + r * 0.82f, c.y + r * 0.34f)
-        quadraticTo(c.x + r * 0.82f, c.y + r * 0.82f, c.x + r * 0.12f, c.y + r * 0.82f)
-        lineTo(c.x - r * 0.18f, c.y + r * 0.82f)
-    }
-    drawPath(arc, color = color, style = Stroke(2.7f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-    drawLine(color, Offset(c.x - r * 0.68f, c.y - r * 0.14f), Offset(c.x - r * 0.28f, c.y - r * 0.56f), strokeWidth = 2.7f, cap = StrokeCap.Round)
-    drawLine(color, Offset(c.x - r * 0.68f, c.y - r * 0.14f), Offset(c.x - r * 0.28f, c.y + r * 0.28f), strokeWidth = 2.7f, cap = StrokeCap.Round)
-}
-
-private fun DrawScope.drawLassoIcon(c: Offset, r: Float, color: Color) {
-    drawOval(
-        color = color,
-        topLeft = Offset(c.x - r * 0.78f, c.y - r * 0.72f),
-        size = Size(r * 1.56f, r * 1.15f),
-        style = Stroke(width = 2.6f, cap = StrokeCap.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 7f), 0f)),
-    )
-    drawCircle(color = color, radius = r * 0.18f, center = Offset(c.x - r * 0.22f, c.y + r * 0.44f), style = Stroke(2.3f))
-    drawLine(color, Offset(c.x - r * 0.28f, c.y + r * 0.62f), Offset(c.x - r * 0.44f, c.y + r * 0.96f), strokeWidth = 2.5f, cap = StrokeCap.Round)
 }

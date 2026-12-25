@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <style name="Theme.NoteFlowPad" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/linen_splash_bg</item>
         <item name="android:statusBarColor">@color/linen_status_bar</item>
         <item name="android:navigationBarColor">@color/linen_nav_bar</item>
         <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
     </style>
 </resources>

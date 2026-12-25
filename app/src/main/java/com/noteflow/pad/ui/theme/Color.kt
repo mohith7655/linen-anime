@@ -3,47 +3,56 @@ package com.noteflow.pad.ui.theme
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 
-// Linen: Notebook & Sketch Pad — Neo-Brutalist Brand Palette
+/**
+ * Linen Anime: quiet ink, crisp manga lines, no loud colors.
+ *
+ * Nine tenths of a screen are paper and charcoal, most of the rest is matte stone, and slate marks only what is in use.
+ * No color here has more than 22% saturation. These are fixed; what follows light and dark is in [LinenColorPalette].
+ */
 object LinenBrand {
-    val Marigold = Color(0xFFFFC31F)
-    val MarigoldSoft = Color(0xFFFFF2C2)
-    val Vermilion = Color(0xFFFF4726)
-    val VermilionSoft = Color(0xFFFFE4DE)
-    val JetInk = Color(0xFF111111)
-    val WarmPaper = Color(0xFFFFFBF0)
-    val WarmCanvasLight = Color(0xFFFFFDF8)
-    val SoftCream = Color(0xFFF6EFE0)
-    val PureWhite = Color(0xFFFFFFFF)
-    val WarmSlate = Color(0xFF4A463E)
-    val WarmMuted = Color(0xFF7A7366)
-    val Cobalt = Color(0xFF1F5BFF)
-    val CobaltSoft = Color(0xFFE5EEFF)
-    val SuccessGreen = Color(0xFF15803D)
-    val SuccessGreenDark = Color(0xFF4ADE80)
-    val DangerRed = Color(0xFFDC2626)
+    // Ink
+    val Sumi = Color(0xFF1C1C1E)
+    val Charcoal = Color(0xFF4A4A4E)
+    val Graphite = Color(0xFF636366)
 
-    // Night Charcoal Studio (Dark Theme)
-    val NightCharcoal = Color(0xFF151412)
-    val NightSurface = Color(0xFF211F1C)
-    val NightSurfaceVariant = Color(0xFF1A1815)
-    val NightDivider = Color(0xFF3A3630)
-    val NightMutedText = Color(0xFFB8B0A0)
+    // Paper and stone
+    val Paper = Color(0xFFFCFCFA)
+    val Washi = Color(0xFFF5F4F0)
+    val Stone = Color(0xFFECEAE4)
+    val Pebble = Color(0xFFEAE8E2)
+    val GridLine = Color(0xFFE2DFD7)
+
+    // Slate for what is in use, and the muted inks for "fine", "careful" and "gone"
+    val Slate = Color(0xFF4A5866)
+    val SlateSoft = Color(0xFFE4E8EC)
+    val Sage = Color(0xFF5D6B5E)
+    val Taupe = Color(0xFF8E8579)
+    val Clay = Color(0xFF8C685D)
+
+    /** Cheeks inside the little faces, nowhere else. */
+    val Sakura = Color(0xFFD9C3C0)
+
+    // Night
+    val Night = Color(0xFF161617)
+    val NightBar = Color(0xFF1F1F22)
+    val NightCard = Color(0xFF252629)
+    val NightLine = Color(0xFF38383C)
+    val Chalk = Color(0xFFECEAE4)
+    val ChalkMuted = Color(0xFFA5A39C)
+    val ChalkFaint = Color(0xFF8E8D87)
+    val SlateNight = Color(0xFF8A99A8)
+    val SlateNightSoft = Color(0xFF2C3238)
+    val SageNight = Color(0xFF94A695)
+    val TaupeNight = Color(0xFFB8AFA3)
+    val ClayNight = Color(0xFFC29E93)
 }
 
 @Immutable
 data class LinenColorPalette(
     val isDark: Boolean,
-    val primary: Color,
-    val onPrimary: Color,
-    val primaryContainer: Color,
-    val onPrimaryContainer: Color,
-    val secondary: Color,
-    val onSecondary: Color,
-    val tertiary: Color,
     val canvasBg: Color,
     val canvasSurround: Color,
     val topBarBg: Color,
-    val toolbarDockBg: Color,
     val popoverBg: Color,
     val popoverBorder: Color,
     val divider: Color,
@@ -55,6 +64,7 @@ data class LinenColorPalette(
     val textMuted: Color,
     val accentBlue: Color,
     val accentBlueSoft: Color,
+    val onAccent: Color,
     val accentGreen: Color,
     val accentAmber: Color,
     val dangerRed: Color,
@@ -63,60 +73,47 @@ data class LinenColorPalette(
 
 val LightLinenPalette = LinenColorPalette(
     isDark = false,
-    primary = LinenBrand.Vermilion,
-    onPrimary = LinenBrand.PureWhite,
-    primaryContainer = LinenBrand.Marigold,
-    onPrimaryContainer = LinenBrand.JetInk,
-    secondary = LinenBrand.Marigold,
-    onSecondary = LinenBrand.JetInk,
-    tertiary = LinenBrand.Cobalt,
-    canvasBg = LinenBrand.WarmPaper,
-    canvasSurround = LinenBrand.SoftCream,
-    topBarBg = LinenBrand.Marigold,
-    toolbarDockBg = LinenBrand.PureWhite,
-    popoverBg = LinenBrand.PureWhite,
-    popoverBorder = LinenBrand.JetInk,
-    divider = LinenBrand.JetInk.copy(alpha = 0.20f),
-    cardBg = LinenBrand.PureWhite,
-    cardBorder = LinenBrand.JetInk,
-    shadowColor = LinenBrand.JetInk,
-    textPrimary = LinenBrand.JetInk,
-    textSecondary = LinenBrand.WarmSlate,
-    textMuted = LinenBrand.WarmMuted,
-    accentBlue = LinenBrand.Vermilion,
-    accentBlueSoft = LinenBrand.MarigoldSoft,
-    accentGreen = LinenBrand.SuccessGreen,
-    accentAmber = LinenBrand.Marigold,
-    dangerRed = LinenBrand.DangerRed,
-    toggleTrackOff = Color(0xFFD8D0BE),
+    canvasBg = LinenBrand.Washi,
+    canvasSurround = LinenBrand.Washi,
+    topBarBg = LinenBrand.Stone,
+    popoverBg = LinenBrand.Paper,
+    popoverBorder = LinenBrand.Sumi,
+    divider = LinenBrand.GridLine,
+    cardBg = LinenBrand.Paper,
+    cardBorder = LinenBrand.Sumi,
+    shadowColor = LinenBrand.Sumi.copy(alpha = 0.14f),
+    textPrimary = LinenBrand.Sumi,
+    textSecondary = LinenBrand.Charcoal,
+    textMuted = LinenBrand.Graphite,
+    accentBlue = LinenBrand.Slate,
+    accentBlueSoft = LinenBrand.SlateSoft,
+    onAccent = LinenBrand.Paper,
+    accentGreen = LinenBrand.Sage,
+    accentAmber = LinenBrand.Taupe,
+    dangerRed = LinenBrand.Clay,
+    toggleTrackOff = LinenBrand.Pebble,
 )
 
+/** Pills, panels, menus and dialogs stay paper in the dark, see [PaperTheme]. These are the colors around them. */
 val DarkLinenPalette = LinenColorPalette(
     isDark = true,
-    primary = LinenBrand.Marigold,
-    onPrimary = LinenBrand.JetInk,
-    primaryContainer = LinenBrand.Vermilion,
-    onPrimaryContainer = LinenBrand.PureWhite,
-    secondary = LinenBrand.Vermilion,
-    onSecondary = LinenBrand.PureWhite,
-    tertiary = LinenBrand.Cobalt,
-    canvasBg = LinenBrand.NightCharcoal,
-    canvasSurround = Color(0xFF0E0D0B),
-    topBarBg = LinenBrand.NightSurfaceVariant,
-    toolbarDockBg = LinenBrand.NightSurface,
-    popoverBg = LinenBrand.NightSurface,
-    popoverBorder = LinenBrand.WarmPaper,
-    divider = LinenBrand.NightDivider,
-    cardBg = LinenBrand.NightSurface,
-    cardBorder = LinenBrand.WarmPaper,
-    shadowColor = LinenBrand.Marigold,
-    textPrimary = LinenBrand.WarmPaper,
-    textSecondary = LinenBrand.NightMutedText,
-    textMuted = Color(0xFF8C8475),
-    accentBlue = LinenBrand.Marigold,
-    accentBlueSoft = Color(0xFF3A3016),
-    accentGreen = LinenBrand.SuccessGreenDark,
-    accentAmber = LinenBrand.Marigold,
-    dangerRed = Color(0xFFFF6B57),
-    toggleTrackOff = Color(0xFF3A3630),
+    canvasBg = LinenBrand.Night,
+    canvasSurround = LinenBrand.Night,
+    topBarBg = LinenBrand.NightBar,
+    popoverBg = LinenBrand.NightCard,
+    popoverBorder = LinenBrand.Chalk,
+    divider = LinenBrand.NightLine,
+    cardBg = LinenBrand.NightCard,
+    cardBorder = LinenBrand.Chalk,
+    shadowColor = Color.Black.copy(alpha = 0.45f),
+    textPrimary = LinenBrand.Chalk,
+    textSecondary = LinenBrand.ChalkMuted,
+    textMuted = LinenBrand.ChalkFaint,
+    accentBlue = LinenBrand.SlateNight,
+    accentBlueSoft = LinenBrand.SlateNightSoft,
+    onAccent = LinenBrand.Night,
+    accentGreen = LinenBrand.SageNight,
+    accentAmber = LinenBrand.TaupeNight,
+    dangerRed = LinenBrand.ClayNight,
+    toggleTrackOff = LinenBrand.NightLine,
 )

@@ -8,48 +8,30 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoStories
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.Lightbulb
-import androidx.compose.material.icons.outlined.Public
-import androidx.compose.material.icons.outlined.School
-import androidx.compose.material.icons.outlined.Science
-import androidx.compose.material.icons.outlined.StarOutline
-import androidx.compose.material.icons.outlined.WorkOutline
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,11 +44,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.core.graphics.ColorUtils
 import com.noteflow.pad.model.NOTEBOOK_COVER_SWATCHES
 import com.noteflow.pad.model.NotebookCoverIcon
@@ -74,21 +56,22 @@ import com.noteflow.pad.model.NotebookCoverStyle
 import com.noteflow.pad.model.NotebookMeta
 import com.noteflow.pad.model.PaperColor
 import com.noteflow.pad.model.PaperTemplate
-import androidx.compose.material3.MaterialTheme
 import com.noteflow.pad.ui.theme.LinenBrand
 import com.noteflow.pad.ui.theme.NoteFlowColors
 import com.noteflow.pad.ui.theme.NoteFlowFonts
-import com.noteflow.pad.ui.theme.brutalistShadow
+import com.noteflow.pad.ui.theme.inkShadow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 fun notebookIconVector(icon: NotebookCoverIcon): ImageVector = when (icon) {
-    NotebookCoverIcon.BOOK -> Icons.Outlined.AutoStories
-    NotebookCoverIcon.PEN -> Icons.Outlined.Edit
-    NotebookCoverIcon.SCHOOL -> Icons.Outlined.School
-    NotebookCoverIcon.LIGHTBULB -> Icons.Outlined.Lightbulb
-    NotebookCoverIcon.WORK -> Icons.Outlined.WorkOutline
-    NotebookCoverIcon.STAR -> Icons.Outlined.StarOutline
-    NotebookCoverIcon.SCIENCE -> Icons.Outlined.Science
-    NotebookCoverIcon.GLOBE -> Icons.Outlined.Public
+    NotebookCoverIcon.BOOK -> LinenIcons.Notebook
+    NotebookCoverIcon.PEN -> LinenIcons.Edit
+    NotebookCoverIcon.SCHOOL -> LinenIcons.School
+    NotebookCoverIcon.LIGHTBULB -> LinenIcons.Bulb
+    NotebookCoverIcon.WORK -> LinenIcons.Briefcase
+    NotebookCoverIcon.STAR -> LinenIcons.Star
+    NotebookCoverIcon.SCIENCE -> LinenIcons.Flask
+    NotebookCoverIcon.GLOBE -> LinenIcons.Globe
 }
 
 private fun parseCoverColor(hex: String): Color =
@@ -103,10 +86,7 @@ private fun isLightColor(color: Color): Boolean {
     return lum > 0.45
 }
 
-/**
- * Tactile realistic hardcover book rendered for the Home Books shelf & live cover preview.
- * Displays stacked paper edges on the right so books clearly convey pages inside.
- */
+/** A notebook as a closed book, for the library and for its own dialog. The edges of its pages show on the right. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NotebookCoverGraphic(
@@ -130,24 +110,24 @@ fun NotebookCoverGraphic(
     val patternColor = onCover.copy(alpha = 0.14f)
     val shape = RoundedCornerShape(14.dp)
     val pageEdgeBg = Color(paperColor.bgArgb).copy(alpha = 0.96f)
-    val pageEdgeLine = if (paperColor == PaperColor.BLACK) Color(0xFF52525B) else LinenBrand.JetInk.copy(alpha = 0.55f)
+    val pageEdgeLine = if (paperColor == PaperColor.BLACK) Color(0xFF52525B) else LinenBrand.Sumi.copy(alpha = 0.55f)
 
     Box(
         modifier = modifier
             .aspectRatio(0.76f)
-            .brutalistShadow(color = NoteFlowColors.ShadowColor, offsetX = 3.dp, offsetY = 3.dp, cornerRadius = 14.dp)
+            .inkShadow(NoteFlowColors.ShadowColor, cornerRadius = 14.dp)
+            // The pages must not look out beside the corners of the cover.
+            .clip(shape)
             .then(
                 if (onClick != null || onLongClick != null) {
-                    Modifier
-                        .clip(shape)
-                        .combinedClickable(
-                            onClick = { onClick?.invoke() },
-                            onLongClick = onLongClick,
-                        )
+                    Modifier.combinedClickable(
+                        onClick = { onClick?.invoke() },
+                        onLongClick = onLongClick,
+                    )
                 } else Modifier
             ),
     ) {
-        // Visible layered page edges peeking out on the right side (signifies pages inside!)
+        // The edges of the pages, in the color of the paper
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -173,7 +153,7 @@ fun NotebookCoverGraphic(
                 ),
         )
 
-        // Front hardcover face
+        // The cover
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -186,7 +166,7 @@ fun NotebookCoverGraphic(
                 )
                 .border(
                     width = if (selected) 2.6.dp else 2.dp,
-                    color = if (selected) LinenBrand.Vermilion else NoteFlowColors.CardBorder,
+                    color = if (selected) NoteFlowColors.AccentBlue else NoteFlowColors.CardBorder,
                     shape = shape,
                 ),
         ) {
@@ -197,7 +177,7 @@ fun NotebookCoverGraphic(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
-                // Smooth legibility scrim over custom cover photos
+                // A shade that keeps the title readable on any photo
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -213,7 +193,6 @@ fun NotebookCoverGraphic(
                 )
             }
 
-            // Decorative cover pattern + realistic spine crease
             Canvas(modifier = Modifier.fillMaxSize()) {
                 if (!hasPhoto) {
                     when (coverStyle) {
@@ -267,7 +246,7 @@ fun NotebookCoverGraphic(
                     }
                 }
 
-                // Realistic left binding spine crease
+                // The crease along the spine
                 drawRect(
                     color = Color.Black.copy(alpha = 0.34f),
                     topLeft = Offset.Zero,
@@ -306,7 +285,7 @@ fun NotebookCoverGraphic(
                     Text(
                         text = title.ifBlank { "Notebook" },
                         color = onCover,
-                        fontFamily = NoteFlowFonts.Bricolage,
+                        fontFamily = NoteFlowFonts.Body,
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.Bold,
                         lineHeight = 17.sp,
@@ -328,7 +307,7 @@ fun NotebookCoverGraphic(
                         Text(
                             text = noteCountLabel ?: "${paperColor.label} · ${paperTemplate.label}",
                             color = onCoverSub,
-                            fontFamily = NoteFlowFonts.JetBrainsMono,
+                            fontFamily = NoteFlowFonts.Label,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 10.sp,
                             maxLines = 1,
@@ -341,18 +320,14 @@ fun NotebookCoverGraphic(
     }
 }
 
-/**
- * Full Book Cover & Default Inside Pages Setup Dialog:
- *  - Name + Live Book Cover Preview (with stacked page edges)
- *  - Cover Color, Cover Style, Cover Icon, OR custom Cover Photo
- *  - Default Inside Pages (White / Cream / Dark × Blank / Dotted / Ruled / Grid)
- */
+/** Name, cover and usual pages of a notebook, next to the cover as it will look. */
 @Composable
 fun NotebookCoverDialog(
     existing: NotebookMeta?,
     existingCoverPhoto: Bitmap? = null,
     onPickCoverPhoto: (((String, Int, Int) -> Unit) -> Unit)? = null,
     onDismiss: () -> Unit,
+    onDelete: (() -> Unit)? = null,
     onSave: (
         title: String,
         colorHex: String,
@@ -372,367 +347,197 @@ fun NotebookCoverDialog(
     var paperTemplate by remember(existing?.id) { mutableStateOf(PaperTemplate.fromId(existing?.paperTemplate ?: PaperTemplate.GRID.id)) }
     var newCoverPhotoBase64 by remember(existing?.id) { mutableStateOf<String?>(null) }
     var removeCoverPhoto by remember(existing?.id) { mutableStateOf(false) }
-    val previewPhoto = remember(newCoverPhotoBase64, removeCoverPhoto, existingCoverPhoto) {
-        when {
+    val previewPhoto by produceState<Bitmap?>(existingCoverPhoto, newCoverPhotoBase64, removeCoverPhoto, existingCoverPhoto) {
+        value = when {
             removeCoverPhoto -> null
-            newCoverPhotoBase64 != null -> runCatching {
-                val bytes = Base64.decode(newCoverPhotoBase64, Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            }.getOrNull()
+            newCoverPhotoBase64 != null -> withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = Base64.decode(newCoverPhotoBase64, Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }.getOrNull()
+            }
             else -> existingCoverPhoto
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .brutalistShadow(color = NoteFlowColors.ShadowColor, offsetX = 4.dp, offsetY = 4.dp, cornerRadius = 18.dp)
-                .border(2.dp, NoteFlowColors.PopoverBorder, RoundedCornerShape(18.dp)),
-            color = NoteFlowColors.PopoverBg,
-            shape = RoundedCornerShape(18.dp),
-        ) {
-            Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(22.dp),
+    PaperDialog(
+        title = if (existing == null) "New Notebook" else "Customize Notebook Cover",
+        onDismiss = onDismiss,
+        confirm = {
+            // The whole width, so that Delete stands away from the others
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = if (existing == null) "New Notebook" else "Customize Notebook Cover",
-                    color = NoteFlowColors.TextPrimary,
-                    fontFamily = NoteFlowFonts.Bricolage,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.height(14.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // Live Notebook Cover Preview
-                    NotebookCoverGraphic(
-                        title = title.ifBlank { "My Notebook" },
-                        colorHex = colorHex,
-                        coverStyle = coverStyle,
-                        coverIcon = coverIcon,
-                        paperColor = paperColor,
-                        paperTemplate = paperTemplate,
-                        coverPhoto = previewPhoto,
-                        modifier = Modifier.width(128.dp),
-                    )
-
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
-                            value = title,
-                            onValueChange = { title = it },
-                            label = { Text("Notebook name") },
-                            placeholder = { Text("e.g. UPSC Polity") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = NoteFlowColors.AccentBlue,
-                                unfocusedBorderColor = NoteFlowColors.PopoverBorder,
-                                focusedTextColor = NoteFlowColors.TextPrimary,
-                                unfocusedTextColor = NoteFlowColors.TextPrimary,
-                            ),
+                if (existing != null && onDelete != null) {
+                    InkButton("Delete", onClick = onDelete, style = InkButtonStyle.DANGER, icon = LinenIcons.Delete)
+                }
+                Spacer(Modifier.weight(1f))
+                InkButton("Cancel", onDismiss, style = InkButtonStyle.QUIET)
+                InkButton(
+                    if (existing == null) "Create Notebook" else "Save Cover",
+                    onClick = {
+                        onSave(
+                            title.trim().ifEmpty { "My Notebook" },
+                            colorHex,
+                            coverStyle,
+                            coverIcon,
+                            paperColor,
+                            paperTemplate,
+                            newCoverPhotoBase64,
+                            removeCoverPhoto,
                         )
+                    },
+                )
+            }
+        },
+    ) {
+        ScrollingPanel(horizontal = 0.dp, vertical = 0.dp) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                NotebookCoverGraphic(
+                    title = title.ifBlank { "My Notebook" },
+                    colorHex = colorHex,
+                    coverStyle = coverStyle,
+                    coverIcon = coverIcon,
+                    paperColor = paperColor,
+                    paperTemplate = paperTemplate,
+                    coverPhoto = previewPhoto,
+                    modifier = Modifier.width(128.dp),
+                )
 
-                        Text("Cover color", color = NoteFlowColors.TextSecondary, fontSize = 12.sp)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            NOTEBOOK_COVER_SWATCHES.chunked(4).first().forEach { hex ->
-                                CoverColorSwatch(hex = hex, selected = hex.equals(colorHex, ignoreCase = true)) {
-                                    colorHex = hex
-                                    if (previewPhoto != null) removeCoverPhoto = true
-                                    newCoverPhotoBase64 = null
-                                }
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            NOTEBOOK_COVER_SWATCHES.chunked(4).last().forEach { hex ->
-                                CoverColorSwatch(hex = hex, selected = hex.equals(colorHex, ignoreCase = true)) {
-                                    colorHex = hex
-                                    if (previewPhoto != null) removeCoverPhoto = true
-                                    newCoverPhotoBase64 = null
-                                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    InkTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = "Notebook name",
+                        placeholder = "e.g. UPSC Polity",
+                        singleLine = true,
+                    )
+                    DialogLabel("Cover color")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        NOTEBOOK_COVER_SWATCHES.forEach { hex ->
+                            CoverColorSwatch(hex = hex, selected = hex.equals(colorHex, ignoreCase = true)) {
+                                colorHex = hex
+                                if (previewPhoto != null) removeCoverPhoto = true
+                                newCoverPhotoBase64 = null
                             }
                         }
                     }
                 }
+            }
 
-                if (onPickCoverPhoto != null) {
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(NoteFlowColors.AccentBlueSoft)
-                                .border(1.5.dp, NoteFlowColors.CardBorder, RoundedCornerShape(10.dp))
-                                .clickable {
-                                    onPickCoverPhoto { b64, _, _ ->
-                                        newCoverPhotoBase64 = b64
-                                        removeCoverPhoto = false
-                                    }
-                                }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(Icons.Outlined.Image, null, tint = NoteFlowColors.TextPrimary, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = if (previewPhoto != null) "Change cover photo" else "Use custom cover photo",
-                                color = NoteFlowColors.TextPrimary,
-                                fontFamily = NoteFlowFonts.Inter,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        if (previewPhoto != null) {
-                            TextButton(onClick = {
+            if (onPickCoverPhoto != null) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    InkButton(
+                        if (previewPhoto != null) "Change cover photo" else "Use custom cover photo",
+                        onClick = {
+                            onPickCoverPhoto { b64, _, _ ->
+                                newCoverPhotoBase64 = b64
+                                removeCoverPhoto = false
+                            }
+                        },
+                        style = InkButtonStyle.OUTLINED,
+                        icon = LinenIcons.Image,
+                    )
+                    if (previewPhoto != null) {
+                        InkButton(
+                            "Remove",
+                            onClick = {
                                 newCoverPhotoBase64 = null
                                 removeCoverPhoto = true
-                            }) {
-                                Icon(Icons.Outlined.DeleteOutline, null, tint = NoteFlowColors.TextSecondary, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Remove", color = NoteFlowColors.TextSecondary, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(14.dp))
-                Text("Cover style", color = NoteFlowColors.TextSecondary, fontSize = 12.sp)
-                Spacer(Modifier.height(6.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    NotebookCoverStyle.entries.forEach { st ->
-                        val selected = st == coverStyle
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(if (selected) LinenBrand.Marigold else MaterialTheme.colorScheme.surfaceVariant)
-                                .border(1.5.dp, if (selected) LinenBrand.JetInk else NoteFlowColors.Divider, RoundedCornerShape(9.dp))
-                                .clickable { coverStyle = st }
-                                .padding(vertical = 7.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                st.label,
-                                color = if (selected) LinenBrand.JetInk else NoteFlowColors.TextPrimary,
-                                fontFamily = NoteFlowFonts.Inter,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-                Text("Cover icon", color = NoteFlowColors.TextSecondary, fontSize = 12.sp)
-                Spacer(Modifier.height(6.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    NotebookCoverIcon.entries.forEach { ic ->
-                        val selected = ic == coverIcon
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) LinenBrand.Marigold else MaterialTheme.colorScheme.surfaceVariant)
-                                .border(1.5.dp, if (selected) LinenBrand.JetInk else NoteFlowColors.Divider, RoundedCornerShape(10.dp))
-                                .clickable { coverIcon = ic },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = notebookIconVector(ic),
-                                contentDescription = ic.label,
-                                tint = if (selected) LinenBrand.JetInk else NoteFlowColors.TextSecondary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = NoteFlowColors.Divider, modifier = Modifier.padding(vertical = 14.dp))
-
-                Text("Default inside pages (you can also customize every page)", color = NoteFlowColors.TextSecondary, fontSize = 12.sp)
-                Spacer(Modifier.height(8.dp))
-                // Step 1: Paper color (White / Cream / Dark)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    PaperColor.entries.forEach { pc ->
-                        val selected = pc == paperColor
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) LinenBrand.MarigoldSoft else MaterialTheme.colorScheme.surfaceVariant)
-                                .border(1.5.dp, if (selected) NoteFlowColors.CardBorder else NoteFlowColors.Divider, RoundedCornerShape(10.dp))
-                                .clickable { paperColor = pc }
-                                .padding(vertical = 8.dp, horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(pc.bgArgb))
-                                    .border(1.2.dp, LinenBrand.JetInk, CircleShape),
-                            )
-                            Spacer(Modifier.width(7.dp))
-                            Text(
-                                pc.label,
-                                color = if (selected) LinenBrand.JetInk else NoteFlowColors.TextPrimary,
-                                fontFamily = NoteFlowFonts.Inter,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 12.sp,
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                // Step 2: Paper pattern (Blank / Dotted / Ruled / Grid)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    PaperTemplate.entries.forEach { tmpl ->
-                        val selected = tmpl == paperTemplate
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) LinenBrand.MarigoldSoft else MaterialTheme.colorScheme.surfaceVariant)
-                                .border(1.5.dp, if (selected) NoteFlowColors.CardBorder else NoteFlowColors.Divider, RoundedCornerShape(10.dp))
-                                .clickable { paperTemplate = tmpl }
-                                .padding(vertical = 7.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            MiniPaperPreview(paperColor = paperColor, template = tmpl, modifier = Modifier.size(width = 34.dp, height = 42.dp))
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                tmpl.label,
-                                color = if (selected) LinenBrand.JetInk else NoteFlowColors.TextSecondary,
-                                fontFamily = NoteFlowFonts.JetBrainsMono,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 10.5.sp,
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(16.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss) { Text("Cancel", color = NoteFlowColors.TextSecondary) }
-                    Spacer(Modifier.width(8.dp))
-                    Button(
-                        onClick = {
-                            onSave(
-                                title.trim().ifEmpty { "My Notebook" },
-                                colorHex,
-                                coverStyle,
-                                coverIcon,
-                                paperColor,
-                                paperTemplate,
-                                newCoverPhotoBase64,
-                                removeCoverPhoto,
-                            )
-                        },
-                        border = androidx.compose.foundation.BorderStroke(2.dp, LinenBrand.JetInk),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                        shape = RoundedCornerShape(11.dp),
-                    ) {
-                        Text(
-                            if (existing == null) "Create Notebook" else "Save Cover",
-                            fontFamily = NoteFlowFonts.Inter,
-                            fontWeight = FontWeight.Bold,
+                            },
+                            style = InkButtonStyle.QUIET,
+                            icon = LinenIcons.Delete,
                         )
                     }
                 }
             }
+
+            DialogLabel("Cover style", Modifier.padding(top = 14.dp, bottom = 7.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                NotebookCoverStyle.entries.forEach { style ->
+                    val chosen = style == coverStyle
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .choice(chosen)
+                            .selectable(selected = chosen, role = Role.RadioButton) { coverStyle = style },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        FittedText(
+                            style.label,
+                            color = if (chosen) NoteFlowColors.TextPrimary else NoteFlowColors.TextSecondary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                            fontWeight = if (chosen) FontWeight.Bold else FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+
+            DialogLabel("Cover icon", Modifier.padding(top = 14.dp, bottom = 7.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                NotebookCoverIcon.entries.forEach { icon ->
+                    val chosen = icon == coverIcon
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .choice(chosen)
+                            .selectable(selected = chosen, role = Role.RadioButton) { coverIcon = icon },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = notebookIconVector(icon),
+                            contentDescription = icon.label,
+                            tint = if (chosen) NoteFlowColors.TextPrimary else NoteFlowColors.TextSecondary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), thickness = 1.5.dp, color = NoteFlowColors.Divider)
+
+            DialogLabel("Default inside pages (you can also customize every page)", Modifier.padding(bottom = 8.dp))
+            PaperColorChoices(selected = paperColor, onSelect = { paperColor = it })
+            Spacer(Modifier.height(8.dp))
+            PaperTemplateChoices(selected = paperTemplate, paperColor = paperColor, onSelect = { paperTemplate = it })
         }
     }
 }
 
+/** One of the cover colors. A ring with a gap inside marks the one in use. */
 @Composable
 private fun CoverColorSwatch(
     hex: String,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val c = parseCoverColor(hex)
     Box(
         modifier = Modifier
-            .size(30.dp)
+            .size(36.dp)
             .clip(CircleShape)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .border(
-                width = if (selected) 2.4.dp else 1.dp,
-                color = if (selected) NoteFlowColors.AccentBlue else Color.White.copy(alpha = 0.2f),
+                width = if (selected) 2.5.dp else 1.5.dp,
+                color = if (selected) NoteFlowColors.AccentBlue else NoteFlowColors.CardBorder,
                 shape = CircleShape,
             )
-            .padding(if (selected) 3.dp else 0.dp)
-            .clip(CircleShape)
-            .background(c)
-            .clickable(onClick = onClick),
+            .padding(if (selected) 5.dp else 0.dp)
+            .background(parseCoverColor(hex), CircleShape),
     )
-}
-
-@Composable
-fun MiniPaperPreview(
-    paperColor: PaperColor,
-    template: PaperTemplate,
-    modifier: Modifier = Modifier,
-) {
-    val bg = Color(paperColor.bgArgb)
-    val line = Color(paperColor.lineArgb)
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(5.dp))
-            .background(bg)
-            .border(1.dp, Color(0xFF45454A), RoundedCornerShape(5.dp)),
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize().padding(3.dp)) {
-            when (template) {
-                PaperTemplate.BLANK -> Unit
-                PaperTemplate.DOTTED -> {
-                    for (r in 1..4) for (c in 1..3) {
-                        drawCircle(line, radius = 1.4f, center = Offset(c * size.width / 4f, r * size.height / 5f))
-                    }
-                }
-                PaperTemplate.LINED -> {
-                    for (r in 1..5) {
-                        val y = r * size.height / 6f
-                        drawLine(line, Offset(1f, y), Offset(size.width - 1f, y), strokeWidth = 1.2f)
-                    }
-                }
-                PaperTemplate.GRID -> {
-                    for (c in 1..3) {
-                        val x = c * size.width / 4f
-                        drawLine(line, Offset(x, 1f), Offset(x, size.height - 1f), strokeWidth = 1f)
-                    }
-                    for (r in 1..4) {
-                        val y = r * size.height / 5f
-                        drawLine(line, Offset(1f, y), Offset(size.width - 1f, y), strokeWidth = 1f)
-                    }
-                }
-            }
-        }
-    }
 }

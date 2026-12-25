@@ -30,7 +30,8 @@ keystore.properties
 *-service-account*.json
 serviceAccountKey.json
 
-# Firebase CLI local logs
+# Firebase CLI & local logs
+*.log
 firebase-debug.log*
 firestore-debug.log*
 ui-debug.log*

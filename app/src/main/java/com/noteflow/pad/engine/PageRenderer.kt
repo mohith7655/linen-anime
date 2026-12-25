@@ -5,13 +5,11 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.DashPathEffect
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
-import android.graphics.Shader
 import android.util.Base64
 import android.util.LruCache
 import com.noteflow.pad.model.AspectRatioOption
@@ -26,6 +24,7 @@ import com.noteflow.pad.model.PaperTemplate
 import com.noteflow.pad.model.ShapeItem
 import com.noteflow.pad.model.ShapeKind
 import com.noteflow.pad.ui.theme.NoteFlowFonts
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -41,9 +40,172 @@ import kotlin.math.sin
 object PageRenderer {
     const val GRID_SPACING = 48f
     const val RULED_SPACING = 56f
+
+    /** Rows of writing that are closer together than this share of the rule spacing do not follow the rules. */
+    const val NOT_RULED = 0.7f
     const val DOTTED_SPACING = 44f
 
     private val bitmapCache = object : LruCache<String, Bitmap>(24) {}
+    private val templateGeometryCache = ConcurrentHashMap<String, FloatArray>()
+    private val scratchPath = ThreadLocal.withInitial { Path() }
+    private val scratchRect = ThreadLocal.withInitial { RectF() }
+    private val scratchPaint = ThreadLocal.withInitial { Paint(Paint.ANTI_ALIAS_FLAG) }
+    private val scratchBgPaint = ThreadLocal.withInitial { Paint() }
+    private val scratchHaloPaint = ThreadLocal.withInitial { Paint(Paint.ANTI_ALIAS_FLAG) }
+    private val scratchCorePaint = ThreadLocal.withInitial { Paint(Paint.ANTI_ALIAS_FLAG) }
+    private val scratchTextPaint = ThreadLocal.withInitial { Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG) }
+    private val scratchImagePaint = ThreadLocal.withInitial { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
+    private val scratchDotsBuffer = ThreadLocal.withInitial { FloatArray(4096) }
+    private val toolByName: Map<String, EditorTool> = EditorTool.entries.associateBy { it.name }
+
+    private class WidthRun(val path: Path, val width: Float)
+
+    private class CachedStrokePath(
+        val path: Path,
+        val pointsRef: List<com.noteflow.pad.model.StrokePoint>,
+        val pointCount: Int,
+        val strokeWidth: Float,
+        val bounds: FloatRect,
+        val avgTilt: Float,
+        val widthRuns: List<WidthRun>? = null,
+    )
+    private val strokePathCache = object : LruCache<String, CachedStrokePath>(2048) {}
+
+    private fun buildWidthRuns(
+        pts: List<com.noteflow.pad.model.StrokePoint>,
+        baseStrokeWidth: Float,
+        isBrush: Boolean,
+    ): List<WidthRun> {
+        if (pts.size < 2) return emptyList()
+        val runs = ArrayList<WidthRun>(12)
+        var lastX = pts[0].x
+        var lastY = pts[0].y
+        var curPath: Path? = null
+        var curW = -1f
+        for (i in 1 until pts.size) {
+            val p0 = pts[i - 1]
+            val p1 = pts[i]
+            val midX = (p0.x + p1.x) * 0.5f
+            val midY = (p0.y + p1.y) * 0.5f
+            val pr = ((p0.pressure + p1.pressure) * 0.5f).coerceIn(0.08f, 1f)
+            val dist = hypot(p1.x - p0.x, p1.y - p0.y)
+            val w = if (isBrush) {
+                val speedFactor = 1f - (dist / 48f).coerceIn(0f, 0.28f)
+                (baseStrokeWidth * (0.45f + 1.55f * pr) * speedFactor).coerceAtLeast(1.2f)
+            } else {
+                val speedFactor = 1f - (dist / 38f).coerceIn(0f, 0.38f)
+                (baseStrokeWidth * (0.42f + 1.18f * pr) * speedFactor).coerceAtLeast(0.75f)
+            }
+            val tol = maxOf(0.18f, curW * 0.055f)
+            if (curPath == null || kotlin.math.abs(w - curW) > tol) {
+                curPath = Path().apply { moveTo(lastX, lastY) }
+                curW = w
+                runs.add(WidthRun(curPath, curW))
+            }
+            curPath.quadTo(p0.x, p0.y, midX, midY)
+            lastX = midX
+            lastY = midY
+        }
+        val last = pts.last()
+        if (curPath != null) {
+            curPath.lineTo(last.x, last.y)
+        }
+        return runs
+    }
+
+    private fun cachedStrokeGeometry(stroke: InkStroke): CachedStrokePath {
+        val pts = stroke.points
+        strokePathCache.get(stroke.id)?.let { cached ->
+            if (cached.pointsRef === pts && cached.pointCount == pts.size && cached.strokeWidth == stroke.width) return cached
+        }
+        val tool = resolveTool(stroke.tool)
+        val isVarWidth = tool == EditorTool.FOUNTAIN || tool == EditorTool.BRUSH
+        val path = Path()
+        var tiltSum = 0f
+        if (!isVarWidth && pts.isNotEmpty()) {
+            path.moveTo(pts[0].x, pts[0].y)
+            tiltSum += pts[0].tilt
+            for (i in 1 until pts.size) {
+                val p0 = pts[i - 1]
+                val p1 = pts[i]
+                tiltSum += p1.tilt
+                path.quadTo(p0.x, p0.y, (p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f)
+            }
+            val last = pts.last()
+            path.lineTo(last.x, last.y)
+        } else if (pts.isNotEmpty()) {
+            for (i in pts.indices) tiltSum += pts[i].tilt
+        }
+        val avgTilt = if (pts.isEmpty()) 0f else (tiltSum / pts.size).coerceIn(0f, 1.1f)
+        val runs = if (isVarWidth && pts.size >= 2) {
+            buildWidthRuns(pts, stroke.width, isBrush = tool == EditorTool.BRUSH)
+        } else null
+        return CachedStrokePath(
+            path = path,
+            pointsRef = pts,
+            pointCount = pts.size,
+            strokeWidth = stroke.width,
+            bounds = stroke.bounds(),
+            avgTilt = avgTilt,
+            widthRuns = runs,
+        ).also { strokePathCache.put(stroke.id, it) }
+    }
+
+    private fun resolveTool(name: String): EditorTool = toolByName[name] ?: EditorTool.BALLPOINT
+
+    private fun cachedGridLines(pageWidth: Float, pageHeight: Float): FloatArray {
+        val key = "g:${pageWidth.toInt()}x${pageHeight.toInt()}"
+        templateGeometryCache[key]?.let { return it }
+        val cols = ((pageWidth - 0.001f) / GRID_SPACING).toInt().coerceAtLeast(0)
+        val rows = ((pageHeight - 0.001f) / GRID_SPACING).toInt().coerceAtLeast(0)
+        val pts = FloatArray((cols + rows) * 4)
+        var i = 0
+        var x = GRID_SPACING
+        while (x < pageWidth) {
+            pts[i++] = x; pts[i++] = 0f; pts[i++] = x; pts[i++] = pageHeight
+            x += GRID_SPACING
+        }
+        var y = GRID_SPACING
+        while (y < pageHeight) {
+            pts[i++] = 0f; pts[i++] = y; pts[i++] = pageWidth; pts[i++] = y
+            y += GRID_SPACING
+        }
+        return pts.copyOf(i).also { if (templateGeometryCache.size < 32) templateGeometryCache[key] = it }
+    }
+
+    private fun cachedRuledLines(pageWidth: Float, pageHeight: Float): FloatArray {
+        val key = "r:${pageWidth.toInt()}x${pageHeight.toInt()}"
+        templateGeometryCache[key]?.let { return it }
+        val rows = (pageHeight / RULED_SPACING).toInt().coerceAtLeast(0)
+        val pts = FloatArray(rows * 4)
+        var i = 0
+        var y = RULED_SPACING * 2f
+        val endY = pageHeight - RULED_SPACING * 0.5f
+        while (y < endY) {
+            pts[i++] = 36f; pts[i++] = y; pts[i++] = pageWidth - 36f; pts[i++] = y
+            y += RULED_SPACING
+        }
+        return pts.copyOf(i).also { if (templateGeometryCache.size < 32) templateGeometryCache[key] = it }
+    }
+
+    private fun cachedDotPoints(pageWidth: Float, pageHeight: Float): FloatArray {
+        val key = "d:${pageWidth.toInt()}x${pageHeight.toInt()}"
+        templateGeometryCache[key]?.let { return it }
+        val cols = (pageWidth / DOTTED_SPACING).toInt().coerceAtLeast(0)
+        val rows = (pageHeight / DOTTED_SPACING).toInt().coerceAtLeast(0)
+        val pts = FloatArray(cols * rows * 2)
+        var i = 0
+        var y = DOTTED_SPACING
+        while (y < pageHeight) {
+            var x = DOTTED_SPACING
+            while (x < pageWidth) {
+                pts[i++] = x; pts[i++] = y
+                x += DOTTED_SPACING
+            }
+            y += DOTTED_SPACING
+        }
+        return pts.copyOf(i).also { if (templateGeometryCache.size < 32) templateGeometryCache[key] = it }
+    }
 
     private fun decodeCachedBitmap(id: String, jpegBase64: String): Bitmap? {
         if (jpegBase64.isBlank()) return null
@@ -54,6 +216,124 @@ object PageRenderer {
                 bitmapCache.put(id, it)
             }
         }.getOrNull()
+    }
+
+    /**
+     * Renders static dry-ink layers (Layers 0..4: paper background & template, embedded images,
+     * dry highlighters, geometric shapes, and dry non-highlighter ink strokes) into an offscreen
+     * page cache or live canvas.
+     */
+    fun renderDryLayers(
+        canvas: Canvas,
+        pageWidth: Float,
+        pageHeight: Float,
+        template: PaperTemplate,
+        paperColor: PaperColor,
+        content: PageContent,
+        liveHighlighterStroke: InkStroke? = null,
+        selectedStrokeIds: Set<String> = emptySet(),
+        selectedShapeId: String? = null,
+        selectedShapeIds: Set<String> = emptySet(),
+        drawPaperBoundary: Boolean = true,
+        drawPaperBackground: Boolean = true,
+        visibleTop: Float = Float.NEGATIVE_INFINITY,
+        visibleBottom: Float = Float.POSITIVE_INFINITY,
+    ) {
+        if (drawPaperBackground) {
+            drawBackground(canvas, pageWidth, pageHeight, template, paperColor, drawPaperBoundary)
+        }
+        val darkPaper = paperColor == PaperColor.BLACK
+        val cull = visibleTop.isFinite() && visibleBottom.isFinite()
+
+        // 1. Embedded images
+        if (content.images.isNotEmpty()) {
+            val imgPaint = scratchImagePaint.get()!!
+            val rect = scratchRect.get()!!
+            for (img in content.images) {
+                if (cull && (img.y + img.height < visibleTop || img.y > visibleBottom)) continue
+                val bmp = decodeCachedBitmap(img.id, img.jpegBase64) ?: continue
+                rect.set(img.x, img.y, img.x + img.width, img.y + img.height)
+                canvas.drawBitmap(bmp, null, rect, imgPaint)
+            }
+        }
+
+        // 2. Highlighters first so crisp ink & beautified text sit cleanly on top
+        for (stroke in content.strokes) {
+            if (stroke.tool == EditorTool.HIGHLIGHTER.name) {
+                if (cull) {
+                    val b = cachedStrokeGeometry(stroke).bounds
+                    if (b.bottom < visibleTop || b.top > visibleBottom) continue
+                }
+                drawStroke(canvas, stroke, selected = stroke.id in selectedStrokeIds, darkPaper = darkPaper)
+            }
+        }
+        if (liveHighlighterStroke != null && liveHighlighterStroke.tool == EditorTool.HIGHLIGHTER.name) {
+            drawStroke(canvas, liveHighlighterStroke, selected = false, darkPaper = darkPaper, cacheable = false)
+        }
+
+        // 3. Geometric shapes
+        val allSelShapes = if (selectedShapeId != null) selectedShapeIds + selectedShapeId else selectedShapeIds
+        for (shape in content.shapes) {
+            if (cull) {
+                val top = minOf(shape.top, shape.bottom) - shape.strokeWidth - 16f
+                val bottom = maxOf(shape.top, shape.bottom) + shape.strokeWidth + 16f
+                if (bottom < visibleTop || top > visibleBottom) continue
+            }
+            drawShape(canvas, shape, selected = shape.id in allSelShapes, darkPaper = darkPaper)
+        }
+
+        // 4. Ink strokes (non-highlighter)
+        for (stroke in content.strokes) {
+            if (stroke.tool != EditorTool.HIGHLIGHTER.name) {
+                if (cull) {
+                    val b = cachedStrokeGeometry(stroke).bounds
+                    if (b.bottom < visibleTop || b.top > visibleBottom) continue
+                }
+                drawStroke(canvas, stroke, selected = stroke.id in selectedStrokeIds, darkPaper = darkPaper)
+            }
+        }
+    }
+
+    /** Renders Layer 5 (beautified/typed text) and Layer 6 (transient overlays) on top of dry & wet ink. */
+    fun renderTextAndOverlays(
+        context: Context,
+        canvas: Canvas,
+        content: PageContent,
+        paperColor: PaperColor,
+        selectedTextId: String? = null,
+        selectedTextIds: Set<String> = emptySet(),
+        recognizingBoxes: List<FloatRect> = emptyList(),
+        recognizingPulse: Float = 0f,
+        askedTextId: String? = null,
+        lassoPath: Path? = null,
+        visibleTop: Float = Float.NEGATIVE_INFINITY,
+        visibleBottom: Float = Float.POSITIVE_INFINITY,
+    ) {
+        val darkPaper = paperColor == PaperColor.BLACK
+        val cull = visibleTop.isFinite() && visibleBottom.isFinite()
+
+        // 5. Auto-beautified / typed text
+        val allSelTexts = if (selectedTextId != null) selectedTextIds + selectedTextId else selectedTextIds
+        for (item in content.texts) {
+            if (cull) {
+                val top = item.baselineY - item.fontSize * 1.4f
+                val linesCount = item.text.count { it == '\n' } + 1
+                val bottom = item.baselineY + item.fontSize * (1.4f * linesCount)
+                if (bottom < visibleTop || top > visibleBottom) continue
+            }
+            drawTextItem(context, canvas, item, selected = item.id in allSelTexts, darkPaper = darkPaper)
+        }
+
+        drawTransientOverlays(
+            context = context,
+            canvas = canvas,
+            content = content,
+            darkPaper = darkPaper,
+            askedTextId = askedTextId,
+            recognizingBoxes = recognizingBoxes,
+            recognizingPulse = recognizingPulse,
+            lassoPath = lassoPath,
+        )
     }
 
     fun renderPage(
@@ -72,60 +352,81 @@ object PageRenderer {
         selectedShapeIds: Set<String> = emptySet(),
         recognizingBoxes: List<FloatRect> = emptyList(),
         recognizingPulse: Float = 0f,
+        askedTextId: String? = null,
         lassoPath: Path? = null,
         drawPaperBoundary: Boolean = true,
+        drawPaperBackground: Boolean = true,
+        visibleTop: Float = Float.NEGATIVE_INFINITY,
+        visibleBottom: Float = Float.POSITIVE_INFINITY,
     ) {
-        drawBackground(canvas, pageWidth, pageHeight, template, paperColor, drawPaperBoundary)
-
-        // 1. Embedded images
-        val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        for (img in content.images) {
-            val bmp = decodeCachedBitmap(img.id, img.jpegBase64) ?: continue
-            canvas.drawBitmap(bmp, null, RectF(img.x, img.y, img.x + img.width, img.y + img.height), imgPaint)
-        }
-
-        // 2. Highlighters first so crisp ink & beautified text sit cleanly on top
-        for (stroke in content.strokes) {
-            if (stroke.tool == EditorTool.HIGHLIGHTER.name) {
-                drawStroke(canvas, stroke, selected = stroke.id in selectedStrokeIds)
-            }
-        }
-        if (liveStroke != null && liveStroke.tool == EditorTool.HIGHLIGHTER.name) {
-            drawStroke(canvas, liveStroke, selected = false)
-        }
-
-        // 3. Geometric shapes
-        val allSelShapes = if (selectedShapeId != null) selectedShapeIds + selectedShapeId else selectedShapeIds
-        for (shape in content.shapes) {
-            drawShape(canvas, shape, selected = shape.id in allSelShapes)
-        }
-
-        // 4. Ink strokes (non-highlighter)
-        for (stroke in content.strokes) {
-            if (stroke.tool != EditorTool.HIGHLIGHTER.name) {
-                drawStroke(canvas, stroke, selected = stroke.id in selectedStrokeIds)
-            }
-        }
+        val darkPaper = paperColor == PaperColor.BLACK
+        renderDryLayers(
+            canvas = canvas,
+            pageWidth = pageWidth,
+            pageHeight = pageHeight,
+            template = template,
+            paperColor = paperColor,
+            content = content,
+            liveHighlighterStroke = liveStroke?.takeIf { it.tool == EditorTool.HIGHLIGHTER.name },
+            selectedStrokeIds = selectedStrokeIds,
+            selectedShapeId = selectedShapeId,
+            selectedShapeIds = selectedShapeIds,
+            drawPaperBoundary = drawPaperBoundary,
+            drawPaperBackground = drawPaperBackground,
+            visibleTop = visibleTop,
+            visibleBottom = visibleBottom,
+        )
         if (liveStroke != null && liveStroke.tool != EditorTool.HIGHLIGHTER.name) {
-            drawStroke(canvas, liveStroke, selected = false)
+            drawStroke(canvas, liveStroke, selected = false, darkPaper = darkPaper, cacheable = false)
         }
+        renderTextAndOverlays(
+            context = context,
+            canvas = canvas,
+            content = content,
+            paperColor = paperColor,
+            selectedTextId = selectedTextId,
+            selectedTextIds = selectedTextIds,
+            recognizingBoxes = recognizingBoxes,
+            recognizingPulse = recognizingPulse,
+            askedTextId = askedTextId,
+            lassoPath = lassoPath,
+            visibleTop = visibleTop,
+            visibleBottom = visibleBottom,
+        )
+    }
 
-        // 5. Auto-beautified / typed text
-        val allSelTexts = if (selectedTextId != null) selectedTextIds + selectedTextId else selectedTextIds
-        for (item in content.texts) {
-            drawTextItem(context, canvas, item, selected = item.id in allSelTexts)
+    private fun drawTransientOverlays(
+        context: Context,
+        canvas: Canvas,
+        content: PageContent,
+        darkPaper: Boolean,
+        askedTextId: String?,
+        recognizingBoxes: List<FloatRect>,
+        recognizingPulse: Float,
+        lassoPath: Path?,
+    ) {
+        // The word that is asked about gets a dashed line, drawn like the marks of a spell checker
+        if (askedTextId != null) content.texts.firstOrNull { it.id == askedTextId }?.let { item ->
+            val y = item.baselineY + item.fontSize * 0.3f
+            canvas.drawLine(item.x, y, item.x + textPaintFor(context, item).measureText(item.text), y, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (darkPaper) 0xFFC29E93.toInt() else 0xFF8C685D.toInt()
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeWidth = (item.fontSize * 0.06f).coerceIn(2.5f, 7f)
+                pathEffect = DashPathEffect(floatArrayOf(strokeWidth * 2.2f, strokeWidth * 2.4f), 0f)
+            })
         }
 
         // 6. Active Auto-Beautify shimmer frames around strokes being recognized
         if (recognizingBoxes.isNotEmpty()) {
             val glowAlpha = (90 + (recognizingPulse * 110f)).toInt().coerceIn(60, 220)
             val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF3B82F6.toInt()
+                color = markOn(darkPaper)
                 alpha = (18 + recognizingPulse * 26f).toInt()
                 style = Paint.Style.FILL
             }
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF60A5FA.toInt()
+                color = markOn(darkPaper)
                 alpha = glowAlpha
                 style = Paint.Style.STROKE
                 strokeWidth = 2.5f
@@ -141,13 +442,13 @@ object PageRenderer {
         // 7. Active Lasso freehand path
         if (lassoPath != null) {
             val lassoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF60A5FA.toInt()
+                color = markOn(darkPaper)
                 style = Paint.Style.STROKE
                 strokeWidth = 2.5f
                 pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
             }
             val lassoFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF3B82F6.toInt()
+                color = markOn(darkPaper)
                 alpha = 26
                 style = Paint.Style.FILL
             }
@@ -164,13 +465,16 @@ object PageRenderer {
         paperColor: PaperColor,
         drawBoundary: Boolean,
     ) {
-        val bgPaint = Paint().apply {
+        val bgPaint = scratchBgPaint.get()!!.apply {
+            reset()
             color = paperColor.bgArgb.toInt()
             style = Paint.Style.FILL
         }
         canvas.drawRect(0f, 0f, pageWidth, pageHeight, bgPaint)
 
-        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val linePaint = scratchPaint.get()!!.apply {
+            reset()
+            flags = Paint.ANTI_ALIAS_FLAG
             color = paperColor.lineArgb.toInt()
             strokeWidth = 1.4f
         }
@@ -178,23 +482,10 @@ object PageRenderer {
         when (template) {
             PaperTemplate.BLANK -> Unit
             PaperTemplate.GRID -> {
-                var x = GRID_SPACING
-                while (x < pageWidth) {
-                    canvas.drawLine(x, 0f, x, pageHeight, linePaint)
-                    x += GRID_SPACING
-                }
-                var y = GRID_SPACING
-                while (y < pageHeight) {
-                    canvas.drawLine(0f, y, pageWidth, y, linePaint)
-                    y += GRID_SPACING
-                }
+                canvas.drawLines(cachedGridLines(pageWidth, pageHeight), linePaint)
             }
             PaperTemplate.LINED -> {
-                var y = RULED_SPACING * 2f
-                while (y < pageHeight - RULED_SPACING * 0.5f) {
-                    canvas.drawLine(36f, y, pageWidth - 36f, y, linePaint)
-                    y += RULED_SPACING
-                }
+                canvas.drawLines(cachedRuledLines(pageWidth, pageHeight), linePaint)
                 // Classic subtle margin line matching notebook paper
                 val marginPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = when (paperColor) {
@@ -207,40 +498,199 @@ object PageRenderer {
                 canvas.drawLine(128f, 0f, 128f, pageHeight, marginPaint)
             }
             PaperTemplate.DOTTED -> {
-                val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = paperColor.lineArgb.toInt()
-                    style = Paint.Style.FILL
-                }
-                var y = DOTTED_SPACING
-                while (y < pageHeight) {
-                    var x = DOTTED_SPACING
-                    while (x < pageWidth) {
-                        canvas.drawCircle(x, y, 2.2f, dotPaint)
-                        x += DOTTED_SPACING
+                if (canvas.isHardwareAccelerated) {
+                    val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = paperColor.lineArgb.toInt()
+                        strokeWidth = 4.4f
+                        strokeCap = Paint.Cap.ROUND
                     }
-                    y += DOTTED_SPACING
+                    canvas.drawPoints(cachedDotPoints(pageWidth, pageHeight), dotPaint)
+                } else {
+                    val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = paperColor.lineArgb.toInt()
+                        style = Paint.Style.FILL
+                    }
+                    var y = DOTTED_SPACING
+                    while (y < pageHeight) {
+                        var x = DOTTED_SPACING
+                        while (x < pageWidth) {
+                            canvas.drawCircle(x, y, 2.2f, dotPaint)
+                            x += DOTTED_SPACING
+                        }
+                        y += DOTTED_SPACING
+                    }
                 }
             }
         }
 
-        if (drawBoundary) {
-            val borderPaint = Paint().apply {
-                color = if (paperColor == PaperColor.BLACK) 0xFF282622.toInt() else 0xFFD0D4DC.toInt()
-                style = Paint.Style.STROKE
-                strokeWidth = 1.5f
+        if (drawBoundary) canvas.drawRect(0f, 0f, pageWidth, pageHeight, edgePaint(paperColor))
+    }
+
+    /** Union bounding box of all strokes, texts, shapes, and images on [content]. */
+    fun contentBounds(context: Context, content: PageContent): FloatRect {
+        val rects = mutableListOf<FloatRect>()
+        content.strokes.forEach { s ->
+            val b = s.bounds()
+            if (!b.isEmpty) rects += b
+        }
+        content.texts.forEach { t ->
+            if (t.text.isNotBlank()) {
+                val b = textBounds(context, t)
+                if (!b.isEmpty) rects += b
             }
-            canvas.drawRect(0f, 0f, pageWidth, pageHeight, borderPaint)
+        }
+        content.shapes.forEach { sh ->
+            val b = DiagramLogic.shapeRect(sh).expand(sh.strokeWidth)
+            if (!b.isEmpty) rects += b
+        }
+        content.images.forEach { img ->
+            rects += FloatRect(img.x, img.y, img.x + img.width, img.y + img.height)
+        }
+        return FloatRect.unionAll(rects)
+    }
+
+    /**
+     * Framing rectangle in canvas coordinates shown inside an unmaximized inline page card (or thumbnail/PDF) of [cardWidth] x [cardHeight].
+     * Stays 1:1 at (0, 0, cardWidth, cardHeight) while content fits there, and expands uniformly to frame all 2D canvas work when wider/taller.
+     */
+    fun unlimitedInlineViewport(context: Context, content: PageContent, cardWidth: Float, cardHeight: Float): FloatRect {
+        val base = FloatRect(0f, 0f, cardWidth, cardHeight)
+        val cb = contentBounds(context, content)
+        if (cb.isEmpty) return base
+        val padded = cb.expand(72f)
+        if (padded.left >= 0f && padded.top >= 0f && padded.right <= cardWidth && padded.bottom <= cardHeight) {
+            return base
+        }
+        val targetAspect = cardWidth / cardHeight.coerceAtLeast(1f)
+        var w = maxOf(cardWidth, padded.width)
+        var h = maxOf(cardHeight, padded.height)
+        if (w / h > targetAspect) {
+            h = w / targetAspect
+        } else {
+            w = h * targetAspect
+        }
+        val cx = padded.centerX
+        val cy = padded.centerY
+        return FloatRect(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f)
+    }
+
+    /** Draws seamless infinite paper background & pattern across arbitrary 2D world bounds [left]..[right], [top]..[bottom]. */
+    fun drawUnlimitedBackground(
+        canvas: Canvas,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        template: PaperTemplate,
+        paperColor: PaperColor,
+    ) {
+        val bgPaint = scratchBgPaint.get()!!.apply {
+            reset()
+            color = paperColor.bgArgb.toInt()
+            style = Paint.Style.FILL
+        }
+        canvas.drawRect(left, top, right, bottom, bgPaint)
+
+        val linePaint = scratchPaint.get()!!.apply {
+            reset()
+            flags = Paint.ANTI_ALIAS_FLAG
+            color = paperColor.lineArgb.toInt()
+            strokeWidth = 1.4f
+        }
+        val spanW = (right - left).coerceAtLeast(1f)
+        val spanH = (bottom - top).coerceAtLeast(1f)
+        when (template) {
+            PaperTemplate.BLANK -> Unit
+            PaperTemplate.GRID -> {
+                val step = if (maxOf(spanW, spanH) / GRID_SPACING > 220f) GRID_SPACING * 4f else GRID_SPACING
+                var x = kotlin.math.floor(left / step) * step
+                while (x <= right) {
+                    canvas.drawLine(x, top, x, bottom, linePaint)
+                    x += step
+                }
+                var y = kotlin.math.floor(top / step) * step
+                while (y <= bottom) {
+                    canvas.drawLine(left, y, right, y, linePaint)
+                    y += step
+                }
+            }
+            PaperTemplate.LINED -> {
+                val step = if (spanH / RULED_SPACING > 220f) RULED_SPACING * 4f else RULED_SPACING
+                var y = kotlin.math.floor(top / step) * step
+                while (y <= bottom) {
+                    canvas.drawLine(left, y, right, y, linePaint)
+                    y += step
+                }
+            }
+            PaperTemplate.DOTTED -> {
+                val step = if (maxOf(spanW, spanH) / DOTTED_SPACING > 180f) DOTTED_SPACING * 2f else DOTTED_SPACING
+                if (canvas.isHardwareAccelerated) {
+                    val dotPaint = linePaint.apply {
+                        strokeWidth = 4.4f
+                        strokeCap = Paint.Cap.ROUND
+                    }
+                    var buf = scratchDotsBuffer.get()!!
+                    var count = 0
+                    var y = kotlin.math.floor(top / step) * step
+                    while (y <= bottom) {
+                        var x = kotlin.math.floor(left / step) * step
+                        while (x <= right) {
+                            if (count + 2 > buf.size) {
+                                buf = buf.copyOf(buf.size * 2)
+                                scratchDotsBuffer.set(buf)
+                            }
+                            buf[count++] = x
+                            buf[count++] = y
+                            x += step
+                        }
+                        y += step
+                    }
+                    if (count > 0) canvas.drawPoints(buf, 0, count, dotPaint)
+                } else {
+                    val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = paperColor.lineArgb.toInt()
+                        style = Paint.Style.FILL
+                    }
+                    var y = kotlin.math.floor(top / step) * step
+                    while (y <= bottom) {
+                        var x = kotlin.math.floor(left / step) * step
+                        while (x <= right) {
+                            canvas.drawCircle(x, y, 2.2f, dotPaint)
+                            x += step
+                        }
+                        y += step
+                    }
+                }
+            }
         }
     }
 
-    fun drawStroke(canvas: Canvas, stroke: InkStroke, selected: Boolean) {
+    /** The edge of the paper on the screen. */
+    fun edgePaint(paperColor: PaperColor): Paint = Paint().apply {
+        color = if (paperColor == PaperColor.BLACK) 0xFF3E3D3A.toInt() else 0xFFCFCBC1.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f
+    }
+
+    /** Slate, for marks on the paper that are not a part of it: what is selected, circled or being read. */
+    private fun markOn(darkPaper: Boolean): Int = if (darkPaper) 0xFF8A99A8.toInt() else 0xFF4A5866.toInt()
+
+    fun drawStroke(
+        canvas: Canvas,
+        stroke: InkStroke,
+        selected: Boolean,
+        darkPaper: Boolean = false,
+        cacheable: Boolean = true,
+    ) {
         val pts = stroke.points
         if (pts.isEmpty()) return
 
-        val tool = runCatching { EditorTool.valueOf(stroke.tool) }.getOrDefault(EditorTool.BALLPOINT)
+        val tool = resolveTool(stroke.tool)
         val alphaInt = (stroke.alpha.coerceIn(0.05f, 1f) * 255f).toInt()
 
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val paint = scratchPaint.get()!!.apply {
+            reset()
+            flags = Paint.ANTI_ALIAS_FLAG
             style = Paint.Style.STROKE
             strokeCap = if (tool == EditorTool.HIGHLIGHTER) Paint.Cap.SQUARE else Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
@@ -249,125 +699,90 @@ object PageRenderer {
             strokeWidth = stroke.width
         }
 
-        if (tool == EditorTool.RAINBOW && pts.size >= 2) {
-            val b = stroke.rawBounds()
-            paint.shader = LinearGradient(
-                b.left, b.top, b.right.coerceAtLeast(b.left + 80f), b.bottom.coerceAtLeast(b.top + 40f),
-                intArrayOf(
-                    0xFFFF5F6D.toInt(),
-                    0xFFFFC371.toInt(),
-                    0xFF34D399.toInt(),
-                    0xFF38BDF8.toInt(),
-                    0xFFA78BFA.toInt(),
-                    0xFFF472B6.toInt(),
-                ),
-                null,
-                Shader.TileMode.CLAMP,
-            )
-            paint.alpha = alphaInt
-        }
+        if (stroke.isRainbow) paint.shader = RainbowInk.shader(darkPaper)
+        val segPath = scratchPath.get()!!
+        val useCache = cacheable
 
         if (pts.size == 1) {
             paint.style = Paint.Style.FILL
             canvas.drawCircle(pts[0].x, pts[0].y, (stroke.width * 0.55f).coerceAtLeast(1.2f), paint)
         } else if (tool == EditorTool.FOUNTAIN || tool == EditorTool.BRUSH) {
+            val cachedRuns = if (useCache) cachedStrokeGeometry(stroke).widthRuns else null
             if (tool == EditorTool.BRUSH) {
                 // Mi Canvas Watercolor Brush: soft translucent wet outer bleed + rich inner pigment core!
-                val haloPaint = Paint(paint).apply {
+                val haloPaint = scratchHaloPaint.get()!!.apply {
+                    set(paint)
                     alpha = (alphaInt * 0.24f).toInt().coerceIn(10, 90)
                     strokeCap = Paint.Cap.ROUND
                     strokeJoin = Paint.Join.ROUND
                 }
-                val corePaint = Paint(paint).apply {
+                val corePaint = scratchCorePaint.get()!!.apply {
+                    set(paint)
                     alpha = (alphaInt * 0.72f).toInt().coerceIn(24, 210)
                     strokeCap = Paint.Cap.ROUND
                     strokeJoin = Paint.Join.ROUND
                 }
-                var lastX = pts[0].x
-                var lastY = pts[0].y
-                for (i in 1 until pts.size) {
-                    val p0 = pts[i - 1]
-                    val p1 = pts[i]
-                    val midX = (p0.x + p1.x) * 0.5f
-                    val midY = (p0.y + p1.y) * 0.5f
-                    val pr = ((p0.pressure + p1.pressure) * 0.5f).coerceIn(0.08f, 1f)
-                    val dist = hypot(p1.x - p0.x, p1.y - p0.y)
-                    val speedFactor = 1f - (dist / 48f).coerceIn(0f, 0.28f)
-                    val w = (stroke.width * (0.45f + 1.55f * pr) * speedFactor).coerceAtLeast(1.2f)
-                    val segPath = Path().apply {
-                        moveTo(lastX, lastY)
-                        quadTo(p0.x, p0.y, midX, midY)
+                if (cachedRuns != null) {
+                    for (run in cachedRuns) {
+                        haloPaint.strokeWidth = run.width * 1.48f
+                        corePaint.strokeWidth = run.width * 0.88f
+                        canvas.drawPath(run.path, haloPaint)
+                        canvas.drawPath(run.path, corePaint)
                     }
-                    haloPaint.strokeWidth = w * 1.48f
-                    corePaint.strokeWidth = w * 0.88f
-                    canvas.drawPath(segPath, haloPaint)
-                    canvas.drawPath(segPath, corePaint)
-                    lastX = midX
-                    lastY = midY
+                } else {
+                    val liveRuns = buildWidthRuns(pts, stroke.width, isBrush = true)
+                    for (run in liveRuns) {
+                        haloPaint.strokeWidth = run.width * 1.48f
+                        corePaint.strokeWidth = run.width * 0.88f
+                        canvas.drawPath(run.path, haloPaint)
+                        canvas.drawPath(run.path, corePaint)
+                    }
                 }
-                val last = pts.last()
-                canvas.drawLine(lastX, lastY, last.x, last.y, haloPaint)
-                canvas.drawLine(lastX, lastY, last.x, last.y, corePaint)
             } else {
                 // Mi Canvas Fountain / Ink Pen: crisp pressure + velocity calligraphy nib contrast
-                var lastX = pts[0].x
-                var lastY = pts[0].y
-                val segPaint = Paint(paint)
-                for (i in 1 until pts.size) {
-                    val p0 = pts[i - 1]
-                    val p1 = pts[i]
-                    val midX = (p0.x + p1.x) * 0.5f
-                    val midY = (p0.y + p1.y) * 0.5f
-                    val pr = ((p0.pressure + p1.pressure) * 0.5f).coerceIn(0.08f, 1f)
-                    val dist = hypot(p1.x - p0.x, p1.y - p0.y)
-                    val speedFactor = (1f - (dist / 38f).coerceIn(0f, 0.38f))
-                    segPaint.strokeWidth = (stroke.width * (0.42f + 1.18f * pr) * speedFactor).coerceAtLeast(0.75f)
-                    val segPath = Path().apply {
-                        moveTo(lastX, lastY)
-                        quadTo(p0.x, p0.y, midX, midY)
-                    }
-                    canvas.drawPath(segPath, segPaint)
-                    lastX = midX
-                    lastY = midY
+                val runs = cachedRuns ?: buildWidthRuns(pts, stroke.width, isBrush = false)
+                for (run in runs) {
+                    paint.strokeWidth = run.width
+                    canvas.drawPath(run.path, paint)
                 }
-                val last = pts.last()
-                canvas.drawLine(lastX, lastY, last.x, last.y, segPaint)
             }
         } else if (tool == EditorTool.HIGHLIGHTER) {
             // Mi Canvas Chisel Marker: crisp flat angled bevel strokes behind ink
-            val chiselPaint = Paint(paint).apply {
-                style = Paint.Style.FILL
-                alpha = (alphaInt * 0.92f).toInt().coerceIn(22, 140)
-            }
+            paint.style = Paint.Style.FILL
+            paint.alpha = (alphaInt * 0.92f).toInt().coerceAtLeast(22)
             val halfW = stroke.width * 0.52f
             val bevelDx = halfW * 0.34f
             val bevelDy = -halfW * 0.94f
             for (i in 1 until pts.size) {
                 val p0 = pts[i - 1]
                 val p1 = pts[i]
-                val q = Path().apply {
-                    moveTo(p0.x + bevelDx, p0.y + bevelDy)
-                    lineTo(p1.x + bevelDx, p1.y + bevelDy)
-                    lineTo(p1.x - bevelDx, p1.y - bevelDy)
-                    lineTo(p0.x - bevelDx, p0.y - bevelDy)
-                    close()
-                }
-                canvas.drawPath(q, chiselPaint)
+                segPath.rewind()
+                segPath.moveTo(p0.x + bevelDx, p0.y + bevelDy)
+                segPath.lineTo(p1.x + bevelDx, p1.y + bevelDy)
+                segPath.lineTo(p1.x - bevelDx, p1.y - bevelDy)
+                segPath.lineTo(p0.x - bevelDx, p0.y - bevelDy)
+                segPath.close()
+                canvas.drawPath(segPath, paint)
             }
         } else if (tool == EditorTool.PENCIL) {
             // Mi Canvas Graphite Pencil: authentic tilt-reactive flat-lead shading + grainy edge
-            val avgTilt = (pts.map { it.tilt }.average().toFloat()).coerceIn(0f, 1.1f)
-            val tiltFactor = ((avgTilt - 0.18f) / 0.85f).coerceIn(0f, 1f)
-            val path = Path()
-            path.moveTo(pts[0].x, pts[0].y)
-            for (i in 1 until pts.size) {
-                val p0 = pts[i - 1]
-                val p1 = pts[i]
-                val midX = (p0.x + p1.x) * 0.5f
-                val midY = (p0.y + p1.y) * 0.5f
-                path.quadTo(p0.x, p0.y, midX, midY)
+            val cached = if (useCache) cachedStrokeGeometry(stroke) else null
+            val path = cached?.path ?: segPath.apply {
+                rewind()
+                moveTo(pts[0].x, pts[0].y)
+                for (i in 1 until pts.size) {
+                    val p0 = pts[i - 1]
+                    val p1 = pts[i]
+                    quadTo(p0.x, p0.y, (p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f)
+                }
+                lineTo(pts.last().x, pts.last().y)
             }
-            path.lineTo(pts.last().x, pts.last().y)
+            val avgTilt = cached?.avgTilt ?: run {
+                var s = 0f
+                for (i in pts.indices) s += pts[i].tilt
+                (s / pts.size).coerceIn(0f, 1.1f)
+            }
+            val tiltFactor = ((avgTilt - 0.18f) / 0.85f).coerceIn(0f, 1f)
             val baseW = stroke.width * (1f + tiltFactor * 2.1f)
             paint.strokeWidth = baseW
             paint.alpha = (alphaInt * (0.86f - tiltFactor * 0.34f)).toInt().coerceIn(22, 235)
@@ -386,24 +801,23 @@ object PageRenderer {
             canvas.drawPath(path, paint)
             canvas.restore()
         } else {
-            val path = Path()
-            path.moveTo(pts[0].x, pts[0].y)
-            for (i in 1 until pts.size) {
-                val p0 = pts[i - 1]
-                val p1 = pts[i]
-                val midX = (p0.x + p1.x) * 0.5f
-                val midY = (p0.y + p1.y) * 0.5f
-                path.quadTo(p0.x, p0.y, midX, midY)
+            val path = if (useCache) cachedStrokeGeometry(stroke).path else segPath.apply {
+                rewind()
+                moveTo(pts[0].x, pts[0].y)
+                for (i in 1 until pts.size) {
+                    val p0 = pts[i - 1]
+                    val p1 = pts[i]
+                    quadTo(p0.x, p0.y, (p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f)
+                }
+                lineTo(pts.last().x, pts.last().y)
             }
-            val last = pts.last()
-            path.lineTo(last.x, last.y)
             canvas.drawPath(path, paint)
         }
 
         if (selected) {
             val b = stroke.bounds().expand(6f)
             val selPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF60A5FA.toInt()
+                color = markOn(darkPaper)
                 style = Paint.Style.STROKE
                 strokeWidth = 2f
                 pathEffect = DashPathEffect(floatArrayOf(8f, 6f), 0f)
@@ -412,7 +826,7 @@ object PageRenderer {
         }
     }
 
-    fun drawShape(canvas: Canvas, shape: ShapeItem, selected: Boolean) {
+    fun drawShape(canvas: Canvas, shape: ShapeItem, selected: Boolean, darkPaper: Boolean = false) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = shape.strokeColorArgb.toInt()
             alpha = (shape.alpha.coerceIn(0.1f, 1f) * 255f).toInt()
@@ -458,7 +872,7 @@ object PageRenderer {
 
         if (selected) {
             val selPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF60A5FA.toInt()
+                color = markOn(darkPaper)
                 style = Paint.Style.STROKE
                 strokeWidth = 2.2f
                 pathEffect = DashPathEffect(floatArrayOf(8f, 6f), 0f)
@@ -467,18 +881,32 @@ object PageRenderer {
         }
     }
 
+    private fun configureScratchTextPaint(context: Context, item: BeautifiedTextItem): Paint =
+        scratchTextPaint.get()!!.apply {
+            reset()
+            flags = Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG
+            typeface = NoteFlowFonts.androidTypeface(context, item.fontId, item.bold)
+            textSize = item.fontSize.coerceIn(14f, TextSizing.MAX)
+            color = item.colorArgb.toInt()
+            alpha = (item.alpha.coerceIn(0.1f, 1f) * 255f).toInt()
+        }
+
     fun textPaintFor(context: Context, item: BeautifiedTextItem): Paint =
         Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             typeface = NoteFlowFonts.androidTypeface(context, item.fontId, item.bold)
-            textSize = item.fontSize.coerceIn(14f, 180f)
+            textSize = item.fontSize.coerceIn(14f, TextSizing.MAX)
             color = item.colorArgb.toInt()
             alpha = (item.alpha.coerceIn(0.1f, 1f) * 255f).toInt()
         }
 
     fun textBounds(context: Context, item: BeautifiedTextItem): FloatRect {
-        val paint = textPaintFor(context, item)
-        val lines = item.text.split("\n")
+        val paint = configureScratchTextPaint(context, item)
         val fm = paint.fontMetrics
+        if ('\n' !in item.text) {
+            val w = paint.measureText(item.text.ifEmpty { " " })
+            return FloatRect(item.x, item.baselineY + fm.ascent, item.x + w.coerceAtLeast(24f), item.baselineY + fm.descent)
+        }
+        val lines = item.text.split("\n")
         val lineHeight = (fm.descent - fm.ascent) * 1.18f
         var maxWidth = 0f
         for (line in lines) {
@@ -490,17 +918,27 @@ object PageRenderer {
         return FloatRect(item.x, top, item.x + maxWidth.coerceAtLeast(24f), bottom)
     }
 
-    fun drawTextItem(context: Context, canvas: Canvas, item: BeautifiedTextItem, selected: Boolean) {
+    fun drawTextItem(
+        context: Context,
+        canvas: Canvas,
+        item: BeautifiedTextItem,
+        selected: Boolean,
+        darkPaper: Boolean = false,
+    ) {
         if (item.text.isEmpty()) return
-        val paint = textPaintFor(context, item)
-        val fm = paint.fontMetrics
-        val lineHeight = (fm.descent - fm.ascent) * 1.18f
-        val lines = item.text.split("\n")
-        if (item.eraserPaths.isEmpty()) {
-            lines.forEachIndexed { idx, line ->
-                canvas.drawText(line, item.x, item.baselineY + idx * lineHeight, paint)
-            }
+        val paint = configureScratchTextPaint(context, item)
+        if (item.rainbow) paint.shader = RainbowInk.shader(darkPaper)
+        if (item.eraserPaths.isEmpty() && '\n' !in item.text) {
+            canvas.drawText(item.text, item.x, item.baselineY, paint)
         } else {
+            val fm = paint.fontMetrics
+            val lineHeight = (fm.descent - fm.ascent) * 1.18f
+            val lines = item.text.split("\n")
+            if (item.eraserPaths.isEmpty()) {
+                lines.forEachIndexed { idx, line ->
+                    canvas.drawText(line, item.x, item.baselineY + idx * lineHeight, paint)
+                }
+            } else {
             val tb = textBounds(context, item).expand(12f)
             val clearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
@@ -545,16 +983,17 @@ object PageRenderer {
                 canvas.drawBitmap(off, null, RectF(tb.left, tb.top, tb.right, tb.bottom), Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
                 off.recycle()
             }
+            }
         }
         if (selected) {
             val b = textBounds(context, item).expand(10f)
             val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF3B82F6.toInt()
+                color = markOn(darkPaper)
                 alpha = 22
                 style = Paint.Style.FILL
             }
             val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF60A5FA.toInt()
+                color = markOn(darkPaper)
                 style = Paint.Style.STROKE
                 strokeWidth = 2.4f
                 pathEffect = DashPathEffect(floatArrayOf(8f, 6f), 0f)
@@ -573,11 +1012,32 @@ object PageRenderer {
     ): Bitmap {
         val bmp = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
+        val template = PaperTemplate.fromId(page.paperTemplate)
+        val paperColor = PaperColor.fromId(page.paperColor)
+        if (page.isUnlimitedCanvas) {
+            val vp = unlimitedInlineViewport(context, page.content, aspectRatio.pageWidth, aspectRatio.pageWidth * (heightPx.toFloat() / widthPx))
+            val scale = minOf(widthPx / vp.width, heightPx / vp.height)
+            canvas.save()
+            canvas.scale(scale, scale)
+            canvas.translate(-vp.left, -vp.top)
+            drawUnlimitedBackground(canvas, vp.left, vp.top, vp.right, vp.bottom, template, paperColor)
+            renderPage(
+                context = context,
+                canvas = canvas,
+                pageWidth = vp.width,
+                pageHeight = vp.height,
+                template = template,
+                paperColor = paperColor,
+                content = page.content,
+                drawPaperBoundary = false,
+                drawPaperBackground = false,
+            )
+            canvas.restore()
+            return bmp
+        }
         val scale = minOf(widthPx / aspectRatio.pageWidth, heightPx / (aspectRatio.pageWidth * (heightPx.toFloat() / widthPx)))
         canvas.save()
         canvas.scale(scale, scale)
-        val template = PaperTemplate.fromId(page.paperTemplate)
-        val paperColor = PaperColor.fromId(page.paperColor)
         renderPage(
             context = context,
             canvas = canvas,

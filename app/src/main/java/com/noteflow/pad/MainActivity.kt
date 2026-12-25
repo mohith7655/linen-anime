@@ -3,6 +3,7 @@ package com.noteflow.pad
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.Bundle
 import android.util.Base64
 import androidx.activity.ComponentActivity
@@ -32,24 +33,33 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.lifecycleScope
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
+import com.noteflow.pad.data.Profiles
+import com.noteflow.pad.data.Profiles.ownerOf
 import com.noteflow.pad.engine.DriveBackupManager
 import com.noteflow.pad.engine.PdfExporter
+import com.noteflow.pad.model.AppThemeMode
 import com.noteflow.pad.model.NoteMeta
 import com.noteflow.pad.model.NotebookMeta
 import com.noteflow.pad.model.PageData
+import com.noteflow.pad.model.PaperColor
+import com.noteflow.pad.ui.components.EditorBars
 import com.noteflow.pad.ui.screens.AuthAndDriveDialog
 import com.noteflow.pad.ui.screens.EditorScreen
 import com.noteflow.pad.ui.screens.LibraryScreen
+import com.noteflow.pad.ui.screens.LibrarySection
+import com.noteflow.pad.ui.screens.ProfilesPage
 import com.noteflow.pad.ui.theme.NoteFlowColors
 import com.noteflow.pad.ui.theme.NoteFlowTheme
 import kotlinx.coroutines.Dispatchers
@@ -114,42 +124,76 @@ class MainActivity : ComponentActivity() {
         val cb = pendingImageCallback
         pendingImageCallback = null
         if (uri == null || cb == null) return@registerForActivityResult
-        runCatching {
-            contentResolver.openInputStream(uri)?.use { stream ->
-                val orig = BitmapFactory.decodeStream(stream) ?: return@use
-                val maxDim = 960
-                val scale = minOf(1f, maxDim.toFloat() / maxOf(orig.width, orig.height))
-                val bmp = if (scale < 1f) {
-                    Bitmap.createScaledBitmap(orig, (orig.width * scale).toInt(), (orig.height * scale).toInt(), true)
-                } else orig
-                val out = ByteArrayOutputStream()
-                bmp.compress(Bitmap.CompressFormat.JPEG, 76, out)
-                val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                cb(b64, bmp.width, bmp.height)
-                if (bmp !== orig) bmp.recycle()
-                orig.recycle()
+        lifecycleScope.launch {
+            val encoded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val maxDim = 960
+                    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, boundsOpts)
+                    }
+                    var sample = 1
+                    val srcMax = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+                    if (srcMax > maxDim) {
+                        while (srcMax / (sample * 2) >= maxDim) sample *= 2
+                    }
+                    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    val orig = contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, decodeOpts)
+                    } ?: return@runCatching null
+                    val scale = minOf(1f, maxDim.toFloat() / maxOf(orig.width, orig.height))
+                    val bmp = if (scale < 1f) {
+                        Bitmap.createScaledBitmap(orig, (orig.width * scale).toInt().coerceAtLeast(1), (orig.height * scale).toInt().coerceAtLeast(1), true)
+                    } else orig
+                    val out = ByteArrayOutputStream()
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 76, out)
+                    val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                    val w = bmp.width
+                    val h = bmp.height
+                    if (bmp !== orig) bmp.recycle()
+                    orig.recycle()
+                    Triple(b64, w, h)
+                }.getOrNull()
             }
+            encoded?.let { (b64, w, h) -> cb(b64, w, h) }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        requestHighRefreshRate()
 
         setContent {
-            val isDark = androidx.compose.foundation.isSystemInDarkTheme()
+            var prefs by remember { mutableStateOf(app.localStore.loadPrefs()) }
+            val themeMode = AppThemeMode.fromId(prefs.themeMode)
+            val isDark = themeMode == AppThemeMode.DARK
+            fun updateThemeMode(mode: AppThemeMode) {
+                val updated = prefs.copy(themeMode = mode.id, updatedAt = System.currentTimeMillis())
+                prefs = updated
+                app.localStore.savePrefs(updated)
+            }
+            // The paper that lies behind the navigation bar, if a full-screen page does. Before Android 10 a band covers it anyway.
+            val paperBehindBar = remember { mutableStateOf<PaperColor?>(null) }
+            val behindBar = paperBehindBar.value.takeIf { Build.VERSION.SDK_INT >= 29 }
             androidx.compose.runtime.SideEffect {
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
-                controller.isAppearanceLightStatusBars = !isDark
-                controller.isAppearanceLightNavigationBars = !isDark
+                controller.isAppearanceLightNavigationBars = behindBar?.let { it != PaperColor.BLACK } ?: !isDark
+                // Behind three navigation buttons Android puts a band of its own, which would hide the end of that page.
+                if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = behindBar == null
             }
             NoteFlowTheme(darkTheme = isDark) {
                 val scope = rememberCoroutineScope()
                 val notebooks = remember { mutableStateListOf<NotebookMeta>().apply { addAll(app.localStore.loadNotebooks()) } }
                 val notes = remember { mutableStateListOf<NoteMeta>().apply { addAll(app.localStore.loadNotes()) } }
-                var prefs by remember { mutableStateOf(app.localStore.loadPrefs()) }
-                var selectedNotebookId by remember { mutableStateOf<String?>(null) }
+                var librarySection by rememberSaveable { mutableStateOf(LibrarySection.ALL) }
                 var openNote by remember { mutableStateOf<NoteMeta?>(null) }
+
+                // The main profile has the first name of the account until someone gives it another one.
+                val profiles = Profiles.from(notebooks, mainName = prefs.displayName.orEmpty().trim().substringBefore(' ').ifEmpty { "Me" })
+                val profile = profiles.firstOrNull { it.id == prefs.profileId } ?: profiles.first()
+                // Where several people write, the app asks who it is each time it starts.
+                var choosesProfile by rememberSaveable { mutableStateOf(profiles.size > 1) }
 
                 var user by remember { mutableStateOf(app.firebaseSync.currentUser) }
                 var driveConnected by remember { mutableStateOf(app.driveBackup.hasToken()) }
@@ -164,6 +208,12 @@ class MainActivity : ComponentActivity() {
                     notes.addAll(app.localStore.loadNotes())
                     prefs = app.localStore.loadPrefs()
                     driveConnected = app.driveBackup.hasToken()
+                }
+
+                fun storeProfile(stored: NotebookMeta) {
+                    app.localStore.upsertNotebook(stored)
+                    reloadLocal()
+                    scope.launch { runCatching { app.firebaseSync.pushNotebook(stored) } }
                 }
 
                 fun launchGoogleSignIn() {
@@ -189,13 +239,22 @@ class MainActivity : ComponentActivity() {
                                         updatedAt = System.currentTimeMillis(),
                                     )
                                     app.localStore.savePrefs(prefs)
-                                    app.firebaseSync.pushPrefs(prefs)
-                                    app.firebaseSync.syncAll()
+                                    val syncErr = runCatching {
+                                        app.firebaseSync.pushPrefs(prefs)
+                                        app.firebaseSync.syncAll()
+                                    }.exceptionOrNull()
                                     reloadLocal()
-                                    // Also trigger Drive consent silently or via popup
+                                    // Always check Drive token even if Firestore sync reported an error
                                     val silent = app.driveBackup.trySilentToken()
                                     driveConnected = !silent.isNullOrBlank()
-                                    syncMessage = if (driveConnected) "Signed in & Drive PDF connected ✓" else "Signed in! Tap Connect for Drive PDFs."
+                                    syncMessage = when {
+                                        syncErr != null && driveConnected ->
+                                            "Drive connected ✓ · Cloud sync error: ${syncErr.localizedMessage ?: "error"}"
+                                        syncErr != null ->
+                                            "Cloud sync error: ${syncErr.localizedMessage ?: "error"}"
+                                        driveConnected -> "Signed in & Drive PDF connected ✓"
+                                        else -> "Signed in! Tap Connect for Drive PDFs."
+                                    }
                                 }.onFailure { err ->
                                     syncMessage = err.localizedMessage ?: "Sign-in failed"
                                 }
@@ -219,10 +278,17 @@ class MainActivity : ComponentActivity() {
                                 pendingDriveCallback = { res ->
                                     res.onSuccess {
                                         driveConnected = true
-                                        syncMessage = "Google Drive connected · PDFs auto-save to NoteFlow Pad PDFs"
+                                        syncMessage = "Google Drive connected · syncing queued PDFs..."
                                         scope.launch {
-                                            app.driveBackup.drainPendingQueue()
+                                            val (uploaded, err) = app.driveBackup.drainPendingQueueDetailed()
                                             reloadLocal()
+                                            syncMessage = if (err != null) {
+                                                "Drive connected · PDF backup error: $err"
+                                            } else if (uploaded > 0) {
+                                                "Google Drive connected · $uploaded PDF(s) saved ✓"
+                                            } else {
+                                                "Google Drive connected · PDFs auto-save to NoteFlow Pad PDFs"
+                                            }
                                         }
                                         onDone?.invoke(true)
                                     }.onFailure { err ->
@@ -269,7 +335,16 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val activeNote = openNote
-                val topBarBg = NoteFlowColors.ToolbarDark
+                // Above a note the strip with the clock belongs to the bar below it, which is dark in both themes. The strip at the
+                // bottom looks like the space around the page.
+                val topBarBg = when {
+                    activeNote != null -> EditorBars.TopBar
+                    choosesProfile -> NoteFlowColors.CanvasSurround
+                    else -> NoteFlowColors.ToolbarDark
+                }
+                androidx.compose.runtime.SideEffect {
+                    WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = !isDark && activeNote == null
+                }
                 val bottomBg = if (activeNote == null) NoteFlowColors.CanvasBlack else NoteFlowColors.CanvasSurround
                 Column(
                     modifier = Modifier
@@ -287,18 +362,34 @@ class MainActivity : ComponentActivity() {
                             .weight(1f)
                             .fillMaxWidth()
                             .windowInsetsPadding(
+                                // The editor leaves room for the navigation bar itself, because a full-screen page goes behind it.
                                 WindowInsets.navigationBars
-                                    .union(WindowInsets.displayCutout)
-                                    .union(WindowInsets.ime)
-                                    .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+                                    .only(if (activeNote == null) WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom else WindowInsetsSides.Horizontal)
+                                    .union(WindowInsets.displayCutout.union(WindowInsets.ime).only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
                             ),
                     ) {
-                    if (activeNote == null) {
+                    if (activeNote == null && choosesProfile) {
+                        ProfilesPage(
+                            profiles = profiles,
+                            current = profile,
+                            onPick = {
+                                prefs = prefs.copy(profileId = it.id)
+                                app.localStore.savePrefs(prefs)
+                                choosesProfile = false
+                            },
+                            onSave = { storeProfile(Profiles.toStore(it)) },
+                            onRemove = { storeProfile(Profiles.toStore(it, removed = true)) },
+                            onClose = { choosesProfile = false },
+                        )
+                    } else if (activeNote == null) {
                         LibraryScreen(
                             localStore = app.localStore,
-                            notebooks = notebooks,
-                            notes = notes,
-                            selectedNotebookId = selectedNotebookId,
+                            profile = profile,
+                            onOpenProfiles = { choosesProfile = true },
+                            // Library filters use these immutable snapshots as remember keys.
+                            notebooks = notebooks.filter { profiles.ownerOf(it) == profile },
+                            notes = notes.filter { profiles.ownerOf(it) == profile },
+                            section = librarySection,
                             userLabel = when {
                                 user == null -> "Offline only · tap to sync"
                                 user!!.isAnonymous -> "Guest session"
@@ -307,15 +398,23 @@ class MainActivity : ComponentActivity() {
                             isSignedIn = user != null && !user!!.isAnonymous,
                             driveConnected = driveConnected,
                             syncing = syncing,
-                            onSelectNotebook = { selectedNotebookId = it },
-                            onOpenNote = { note -> openNote = note },
+                            themeMode = themeMode,
+                            onThemeModeChange = ::updateThemeMode,
+                            convertsAsIWrite = prefs.autoBeautify,
+                            onConvertsAsIWriteChange = {
+                                prefs = prefs.copy(autoBeautify = it, updatedAt = System.currentTimeMillis())
+                                app.localStore.savePrefs(prefs)
+                            },
+                            onSectionChange = { librarySection = it },
+                            // A sync can have changed it since the list was loaded.
+                            onOpenNote = { note -> openNote = app.localStore.getNote(note.id) ?: note },
                             onOpenNotebook = { nb ->
                                 val existing = notes
                                     .filter { !it.archived && it.notebookId == nb.id }
                                     .maxByOrNull { it.updatedAt }
                                 if (existing != null) {
                                     // Open the notebook directly into its continuous vertical pages (1..N)
-                                    openNote = existing
+                                    openNote = app.localStore.getNote(existing.id) ?: existing
                                 } else {
                                     // Create Page 1 with the notebook cover's chosen paper color & pattern and open!
                                     val now = System.currentTimeMillis()
@@ -324,10 +423,10 @@ class MainActivity : ComponentActivity() {
                                         title = nb.title,
                                         paperTemplate = nb.paperTemplate,
                                         paperColor = nb.paperColor,
-                                        autoBeautify = true,
+                                        autoBeautify = prefs.autoBeautify,
                                         createdAt = now,
                                         updatedAt = now,
-                                    )
+                                    ).let { profile.own(it) }
                                     val firstPage = PageData(
                                         index = 0,
                                         paperTemplate = nb.paperTemplate,
@@ -336,7 +435,7 @@ class MainActivity : ComponentActivity() {
                                     )
                                     app.localStore.upsertNote(firstNote)
                                     app.localStore.savePage(firstNote.id, firstPage)
-                                    reloadLocal()
+                                    notes.add(0, firstNote)
                                     openNote = firstNote
                                     scope.launch {
                                         runCatching { app.firebaseSync.pushNoteAndPages(firstNote, listOf(firstPage)) }
@@ -346,26 +445,17 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             },
-                            onCreateNote = { title, template, color, autoBeautify ->
-                                val now = System.currentTimeMillis()
-                                val note = NoteMeta(
-                                    notebookId = selectedNotebookId ?: notebooks.firstOrNull()?.id,
-                                    title = title,
-                                    paperTemplate = template.id,
-                                    paperColor = color.id,
-                                    autoBeautify = autoBeautify,
-                                    createdAt = now,
-                                    updatedAt = now,
-                                )
+                            onCreateDocument = { created ->
+                                val note = profile.own(created)
                                 val firstPage = PageData(
                                     index = 0,
-                                    paperTemplate = template.id,
-                                    paperColor = color.id,
-                                    updatedAt = now,
+                                    paperTemplate = note.paperTemplate,
+                                    paperColor = note.paperColor,
+                                    updatedAt = note.updatedAt,
                                 )
                                 app.localStore.upsertNote(note)
                                 app.localStore.savePage(note.id, firstPage)
-                                reloadLocal()
+                                notes.add(0, note)
                                 openNote = note
                                 scope.launch {
                                     runCatching { app.firebaseSync.pushNoteAndPages(note, listOf(firstPage)) }
@@ -374,44 +464,52 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             },
-                            onCreateCanvas = { title, template, color, _ ->
-                                val now = System.currentTimeMillis()
-                                val canvasNote = NoteMeta(
-                                    notebookId = null,
-                                    title = title,
-                                    paperTemplate = template.id,
-                                    paperColor = color.id,
-                                    pageCount = 1,
-                                    autoBeautify = false,
-                                    createdAt = now,
-                                    updatedAt = now,
-                                )
-                                val singlePage = PageData(
-                                    index = 0,
-                                    paperTemplate = template.id,
-                                    paperColor = color.id,
-                                    updatedAt = now,
-                                )
-                                app.localStore.upsertNote(canvasNote)
-                                app.localStore.savePage(canvasNote.id, singlePage)
-                                reloadLocal()
-                                openNote = canvasNote
+                            onSaveNotebook = { saved, newPhotoB64, removePhoto ->
+                                val nb = if (notebooks.any { it.id == saved.id }) saved else profile.own(saved)
+                                val hasCoverDiskOp = removePhoto || newPhotoB64 != null
+                                if (!hasCoverDiskOp) {
+                                    // Instant 0ms UI update when no cover photo bytes need writing
+                                    val index = notebooks.indexOfFirst { it.id == nb.id }
+                                    if (index < 0) notebooks.add(0, nb) else notebooks[index] = nb
+                                }
                                 scope.launch {
-                                    runCatching { app.firebaseSync.pushNoteAndPages(canvasNote, listOf(singlePage)) }
-                                    if (prefs.autoDrivePdf) {
-                                        app.localStore.enqueueDriveBackup(canvasNote.id)
+                                    withContext(Dispatchers.IO) {
+                                        if (removePhoto) {
+                                            app.localStore.deleteNotebookCoverImage(nb.id)
+                                        } else if (newPhotoB64 != null) {
+                                            app.localStore.saveNotebookCoverImage(nb.id, newPhotoB64)
+                                        }
+                                        app.localStore.upsertNotebook(nb)
                                     }
+                                    if (hasCoverDiskOp) {
+                                        val index = notebooks.indexOfFirst { it.id == nb.id }
+                                        if (index < 0) notebooks.add(0, nb) else notebooks[index] = nb
+                                    }
+                                    runCatching { app.firebaseSync.pushNotebook(nb) }
                                 }
                             },
-                            onSaveNotebook = { nb, newPhotoB64, removePhoto ->
-                                if (removePhoto) {
-                                    app.localStore.deleteNotebookCoverImage(nb.id)
-                                } else if (newPhotoB64 != null) {
-                                    app.localStore.saveNotebookCoverImage(nb.id, newPhotoB64)
+                            onDeleteNotebook = { target ->
+                                val now = System.currentTimeMillis()
+                                val current = app.localStore.loadNotebooks().firstOrNull { it.id == target.id } ?: target
+                                val archivedNb = current.copy(archived = true, updatedAt = maxOf(now, current.updatedAt + 1))
+                                val nbNotes = app.localStore.loadNotes()
+                                    .filter { !it.archived && it.notebookId == target.id }
+                                    .map { it.copy(archived = true, updatedAt = maxOf(now, it.updatedAt + 1)) }
+                                app.localStore.upsertNotebook(archivedNb)
+                                app.localStore.deleteNotebookCoverImage(target.id)
+                                nbNotes.forEach {
+                                    app.localStore.upsertNote(it)
+                                    app.localStore.dequeueDriveBackup(it.id)
                                 }
-                                app.localStore.upsertNotebook(nb)
                                 reloadLocal()
-                                scope.launch { runCatching { app.firebaseSync.pushNotebook(nb) } }
+                                scope.launch {
+                                    runCatching { app.firebaseSync.pushNotebook(archivedNb) }
+                                    nbNotes.forEach { archivedNote ->
+                                        val pages = withContext(Dispatchers.IO) { app.localStore.loadPages(archivedNote.id) }
+                                        runCatching { app.firebaseSync.pushNoteAndPages(archivedNote, pages) }
+                                        archivedNote.driveFileId?.let { runCatching { app.driveBackup.trashNotePdf(it) } }
+                                    }
+                                }
                             },
                             onPickCoverPhoto = { cb ->
                                 pendingImageCallback = cb
@@ -439,6 +537,9 @@ class MainActivity : ComponentActivity() {
                             app = app,
                             initialNote = activeNote,
                             initialPrefs = prefs,
+                            themeMode = themeMode,
+                            onThemeModeChange = ::updateThemeMode,
+                            onPaperBehindNavigationBar = { paperBehindBar.value = it },
                             onBack = { latestMeta ->
                                 openNote = null
                                 reloadLocal()
@@ -504,6 +605,8 @@ class MainActivity : ComponentActivity() {
                         AuthAndDriveDialog(
                             userEmail = user?.email,
                             userDisplayName = user?.displayName,
+                            themeMode = themeMode,
+                            onThemeModeChange = ::updateThemeMode,
                             isAnonymous = user?.isAnonymous == true,
                             driveConnected = driveConnected,
                             autoDrivePdf = prefs.autoDrivePdf,
@@ -553,20 +656,36 @@ class MainActivity : ComponentActivity() {
                                     syncMessage = "Syncing notes & uploading PDFs..."
                                     val fsRes = runCatching { app.firebaseSync.syncAll() }
                                     var pdfCount = 0
+                                    var driveError: String? = null
                                     if (driveConnected || !app.driveBackup.trySilentToken().isNullOrBlank()) {
                                         driveConnected = true
-                                        pdfCount = app.driveBackup.drainPendingQueue()
-                                        // Also ensure all active notes have at least one PDF copy
-                                        for (n in app.localStore.loadNotes().filter { !it.archived && it.driveFileId.isNullOrBlank() }) {
-                                            if (app.driveBackup.backupNotePdf(n) is DriveBackupManager.UploadResult.Success) {
-                                                pdfCount++
+                                        val attempted = app.localStore.loadPendingDriveIds().toSet()
+                                        val (drained, drainErr) = app.driveBackup.drainPendingQueueDetailed()
+                                        pdfCount += drained
+                                        driveError = drainErr
+                                        // Only upload un-backed-up notes not already attempted in the pending queue
+                                        if (driveError == null) {
+                                            for (n in app.localStore.loadNotes().filter { !it.archived && it.driveFileId.isNullOrBlank() && it.id !in attempted }) {
+                                                when (val res = app.driveBackup.backupNotePdf(n)) {
+                                                    is DriveBackupManager.UploadResult.Success -> pdfCount++
+                                                    is DriveBackupManager.UploadResult.NeedsAuth -> {
+                                                        driveError = res.message
+                                                        break
+                                                    }
+                                                    is DriveBackupManager.UploadResult.Failed -> driveError = res.message
+                                                }
                                             }
                                         }
                                     }
                                     reloadLocal()
+                                    val driveSummary = when {
+                                        driveError != null -> "Drive: $driveError"
+                                        driveConnected -> "$pdfCount PDF(s) saved to Drive ✓"
+                                        else -> "Drive not connected"
+                                    }
                                     syncMessage = fsRes.fold(
-                                        onSuccess = { (pulled, pushed) -> "Synced ($pulled↓ $pushed↑) · $pdfCount PDF(s) saved to Drive ✓" },
-                                        onFailure = { err -> err.localizedMessage ?: "Sync error" },
+                                        onSuccess = { (pulled, pushed) -> "Cloud synced ($pulled↓ $pushed↑) · $driveSummary" },
+                                        onFailure = { err -> "Cloud sync error: ${err.localizedMessage ?: "Sync error"} · $driveSummary" },
                                     )
                                     syncing = false
                                 }
@@ -581,6 +700,41 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     }
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        requestHighRefreshRate()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) requestHighRefreshRate()
+    }
+
+    /**
+     * Unlocks native 120Hz / 144Hz display refresh rate on Xiaomi Pad 8 (HyperOS Dynamic Refresh Rate
+     * otherwise throttles non-whitelisted apps to 60Hz while Mi Canvas runs at 144Hz).
+     */
+    private fun requestHighRefreshRate() {
+        runCatching {
+            val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val activeMode = currentDisplay.mode ?: return
+            val bestMode = currentDisplay.supportedModes
+                .filter { it.physicalWidth == activeMode.physicalWidth && it.physicalHeight == activeMode.physicalHeight }
+                .maxByOrNull { it.refreshRate }
+                ?: return
+            if (bestMode.refreshRate > 61f && window.attributes.preferredDisplayModeId != bestMode.modeId) {
+                window.attributes = window.attributes.apply {
+                    preferredDisplayModeId = bestMode.modeId
                 }
             }
         }
