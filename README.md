@@ -40,6 +40,10 @@ Backed by the **100% free Firebase Spark tier** (`noteflow-pad-2026`), **on-devi
 - **Google Drive PDF Auto-Backup**
   - Generates vector-crisp multi-page PDFs locally via Android `PdfDocument` and uploads/updates `<Note Title>.pdf` via Drive REST API v3 (`drive.file` scope) with an offline retry queue.
 
+## Windows version
+
+[`windows/`](windows/README.md) has Linen Anime for the PC, written in Zig. It signs in to the same account and shows the same notebooks, notes and canvases, and you add to them by typing.
+
 ## Linen Anime
 
 The debug-signed `preview` build is called **Linen Anime** and uses `com.noteflow.pad.anime`. It installs next to `com.noteflow.pad` and next to the earlier previews (such as `com.noteflow.pad.preview6`), and updates none of them. For another separate copy, change the ID in `app/build.gradle.kts` and the name in `app/src/preview/res/values/strings.xml`, and register that ID in Firebase. The handwriting model is downloaded once.

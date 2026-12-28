@@ -39,3 +39,7 @@ ui-debug.log*
 # OS junk
 .DS_Store
 Thumbs.db
+
+# Zig (Windows app)
+.zig-cache/
+zig-out/
