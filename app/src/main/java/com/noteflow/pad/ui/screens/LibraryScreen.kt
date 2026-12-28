@@ -1,6 +1,9 @@
 package com.noteflow.pad.ui.screens
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -107,6 +110,8 @@ import com.noteflow.pad.ui.theme.PaperTheme
 import com.noteflow.pad.ui.theme.inkShadow
 import com.noteflow.pad.ui.theme.outlinedPaper
 import com.noteflow.pad.ui.theme.paperSheet
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -1090,7 +1095,7 @@ private fun ProfileButton(profile: Profile, showName: Boolean, onClick: () -> Un
     }
 }
 
-/** A search field with round ends. The outline turns slate while it is in use. */
+/** A search field with round ends. The outline turns cocoa while it is in use. */
 @Composable
 private fun SearchField(value: String, onValueChange: (String) -> Unit, hint: String, height: Dp, modifier: Modifier = Modifier) {
     val interaction = remember { MutableInteractionSource() }
@@ -1270,6 +1275,52 @@ private fun NotebookCoverTile(
     }
 }
 
+private object LibraryThumbCache {
+    private val memory = LruCache<String, Bitmap>(48)
+
+    private fun safeName(key: String): String =
+        key.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+
+    fun getMemory(key: String): Bitmap? =
+        memory.get(key)?.takeIf { !it.isRecycled }
+
+    fun loadOrRender(context: Context, localStore: LocalStore, note: NoteMeta, key: String): Bitmap? {
+        getMemory(key)?.let { return it }
+        val thumbsDir = File(context.cacheDir, "thumbs").apply { mkdirs() }
+        val fileName = "${safeName(key)}.png"
+        val file = File(thumbsDir, fileName)
+        if (file.exists()) {
+            val decoded = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+            if (decoded != null) {
+                memory.put(key, decoded)
+                return decoded
+            }
+        }
+        val rendered = runCatching {
+            val firstPage = localStore.loadFirstPageForPreview(note.id, note.paperTemplate, note.paperColor)
+            PageRenderer.renderThumbnail(
+                context = context,
+                page = firstPage,
+                aspectRatio = firstPage.effectiveAspectRatio(note.aspectRatio),
+            )
+        }.getOrNull() ?: return null
+        memory.put(key, rendered)
+        runCatching {
+            val prefix = "${safeName(note.id)}_"
+            thumbsDir.listFiles()?.forEach { old ->
+                if (old.name.startsWith(prefix) && old.name != fileName) old.delete()
+            }
+            val tmp = File(thumbsDir, "$fileName.tmp")
+            FileOutputStream(tmp).use { out -> rendered.compress(Bitmap.CompressFormat.PNG, 90, out) }
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+        }
+        return rendered
+    }
+}
+
 @Composable
 private fun NoteCard(
     localStore: LocalStore,
@@ -1279,19 +1330,14 @@ private fun NoteCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    var thumb by remember(note.id, note.updatedAt) { mutableStateOf<Bitmap?>(null) }
+    val thumbKey = "${note.id}_${note.updatedAt}_${note.paperColor}_${note.paperTemplate}_${note.aspectRatio}"
+    var thumb by remember(thumbKey) { mutableStateOf(LibraryThumbCache.getMemory(thumbKey)) }
     val isCanvas = note.notebookId == null && !note.singlePageNote
-    LaunchedEffect(note.id, note.updatedAt) {
-        thumb = withContext(Dispatchers.Default) {
-            runCatching {
-                val pages = localStore.loadPages(note.id, note.paperTemplate, note.paperColor)
-                val firstPage = pages.first()
-                PageRenderer.renderThumbnail(
-                    context = context,
-                    page = firstPage,
-                    aspectRatio = firstPage.effectiveAspectRatio(note.aspectRatio),
-                )
-            }.getOrNull()
+    LaunchedEffect(thumbKey) {
+        if (thumb == null) {
+            thumb = withContext(Dispatchers.IO) {
+                LibraryThumbCache.loadOrRender(context, localStore, note, thumbKey)
+            }
         }
     }
 

@@ -56,9 +56,9 @@ import com.noteflow.pad.model.NotebookCoverStyle
 import com.noteflow.pad.model.NotebookMeta
 import com.noteflow.pad.model.PaperColor
 import com.noteflow.pad.model.PaperTemplate
-import com.noteflow.pad.ui.theme.LinenBrand
 import com.noteflow.pad.ui.theme.NoteFlowColors
 import com.noteflow.pad.ui.theme.NoteFlowFonts
+import com.noteflow.pad.ui.theme.SuminekoBrand
 import com.noteflow.pad.ui.theme.inkShadow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -110,7 +110,7 @@ fun NotebookCoverGraphic(
     val patternColor = onCover.copy(alpha = 0.14f)
     val shape = RoundedCornerShape(14.dp)
     val pageEdgeBg = Color(paperColor.bgArgb).copy(alpha = 0.96f)
-    val pageEdgeLine = if (paperColor == PaperColor.BLACK) Color(0xFF52525B) else LinenBrand.Sumi.copy(alpha = 0.55f)
+    val pageEdgeLine = if (paperColor == PaperColor.BLACK) Color(0xFF52525B) else SuminekoBrand.Ink.copy(alpha = 0.55f)
 
     Box(
         modifier = modifier

@@ -46,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -185,6 +186,7 @@ import com.noteflow.pad.ui.components.overPage
 import com.noteflow.pad.ui.components.points
 import com.noteflow.pad.ui.theme.NoteFlowColors
 import com.noteflow.pad.ui.theme.NoteFlowFonts
+import com.noteflow.pad.ui.theme.NoteFlowTheme
 import com.noteflow.pad.ui.theme.PaperTheme
 import com.noteflow.pad.ui.theme.paperSheet
 import kotlin.math.roundToInt
@@ -318,6 +320,8 @@ fun EditorScreen(
     onThemeModeChange: (AppThemeMode) -> Unit = {},
     /** The paper of the page behind the navigation bar, or null while nothing is behind it. */
     onPaperBehindNavigationBar: (PaperColor?) -> Unit = {},
+    /** True while the canvas is locked. Then the clock, the battery and the navigation bar go away too. */
+    onHideSystemBars: (Boolean) -> Unit = {},
     onBack: (NoteMeta) -> Unit,
     onPickImage: ((onBase64Ready: (String, Int, Int) -> Unit) -> Unit),
     onExportSharePdf: (NoteMeta, List<PageData>) -> Unit,
@@ -426,8 +430,9 @@ fun EditorScreen(
     var drawWithFingers by remember { mutableStateOf(initialPrefs.drawWithFingers) }
     var twoFingerUndo by remember { mutableStateOf(initialPrefs.twoFingerUndo) }
     var fullScreenPage by remember { mutableStateOf(initialPrefs.fullScreenPage) }
-    var zoomLocked by remember { mutableStateOf(false) }
-    var currentZoom by remember { mutableFloatStateOf(1f) }
+    // Locked, only the page and what writes on it are on the screen: the tools, the colors, undo and redo. The page still moves and zooms.
+    var canvasLocked by remember(initialNote.id) { mutableStateOf(false) }
+    val zoomReadout = remember { ZoomReadoutState(100) }
 
     var popover by remember { mutableStateOf(ActivePopover.NONE) }
     // "Share" and "More" are in both bars. What they open belongs to the one that was tapped.
@@ -1265,6 +1270,23 @@ fun EditorScreen(
         showBanner(if (on) "Full screen · Drag up or down to move the page" else "Full screen off", 2000L)
     }
 
+    /** Leaves only the page and the tools on the screen, or brings everything back. */
+    fun lockCanvas(on: Boolean) {
+        canvasLocked = on
+        popover = ActivePopover.NONE
+        showSecondBar = false
+        if (on) {
+            clearSelection()
+            showBanner("Locked · Tap the lock to unlock", 3500L)
+        } else {
+            hideBanner()
+        }
+    }
+    DisposableEffect(canvasLocked) {
+        onHideSystemBars(canvasLocked)
+        onDispose { onHideSystemBars(false) }
+    }
+
     /** Converts now, switched on or off. Reads the selected ink, or all handwriting on the current page. */
     fun beautifyPage() {
         popover = ActivePopover.NONE
@@ -1402,6 +1424,8 @@ fun EditorScreen(
             drawingShapeKind = null
         } else if (connectingFromShapeId != null) {
             connectingFromShapeId = null
+        } else if (canvasLocked) {
+            lockCanvas(false)
         } else if (maximizedCanvasPageId != null) {
             maximizedCanvasPageId = null
         } else {
@@ -1717,7 +1741,6 @@ fun EditorScreen(
                         corners = if (showSecondBar) (EditorBars.BELOW_SECOND_BAR - EditorBars.TOP_BAR_HEIGHT).toPx() else 0f,
                     )
                 }
-                view.zoomLocked = zoomLocked
                 view.canAddPageAtEnd = !isSinglePage
                 view.pages = computeVisiblePages()
                 view.maximizedUnlimitedMode = isMaximizedCanvas
@@ -1745,12 +1768,15 @@ fun EditorScreen(
                 view.brushSensitivity = activeSensitivity
                 view.rulerState = rulerState
                 view.onRulerChanged = { next -> rulerState = next }
-                view.onToggleSecondBar = { showSecondBar = !showSecondBar }
+                view.onToggleSecondBar = { if (!canvasLocked) showSecondBar = !showSecondBar }
                 view.recognizingPageId = recognizingPageId
                 view.recognizingBoxes = recognizingBoxes
                 view.askedTextId = bannerWords?.takeIf { it.isQuestion }?.textId
 
-                view.onViewportChanged = { z -> currentZoom = z }
+                view.onViewportChanged = { z ->
+                    val pct = (z * 100f).roundToInt()
+                    if (zoomReadout.percent != pct) zoomReadout.percent = pct
+                }
                 view.onPageBehindBar = { visIdx -> pageBehindBarId = visIdx?.let { view.pages.getOrNull(it)?.id } }
                 view.onVisiblePageChanged = { visIdx ->
                     val pageId = view.pages.getOrNull(visIdx)?.id
@@ -2181,31 +2207,10 @@ fun EditorScreen(
                                 padding = 4.dp,
                                 scrolls = smallRoom < 340.dp,
                             ) {
-                                SmallBarButton(
-                                    if (zoomLocked) LinenIcons.Lock else LinenIcons.LockOpen,
-                                    if (zoomLocked) "Unlock zoom" else "Lock zoom",
-                                    open = zoomLocked,
-                                    onClick = {
-                                        zoomLocked = !zoomLocked
-                                        showBanner(
-                                            if (zoomLocked) "Locked · 2-finger scroll, palm-safe writing" else "Unlocked · 1-finger move & 2-finger zoom",
-                                            1800L,
-                                        )
-                                    },
-                                )
-                                if (!zoomLocked) SmallBarButton(LinenIcons.Minus, "Zoom out", onClick = { canvasRef?.stepZoom(0.85f) })
-                                Text(
-                                    "${(currentZoom * 100f).roundToInt()}%",
-                                    color = NoteFlowColors.TextPrimary,
-                                    fontFamily = NoteFlowFonts.Label,
-                                    fontSize = 12.sp,
-                                    lineHeight = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 1,
-                                    modifier = Modifier.widthIn(min = maxOf(44.dp, with(density) { 12.sp.toDp() } * 2.45f)),
-                                )
-                                if (!zoomLocked) SmallBarButton(LinenIcons.Plus, "Zoom in", onClick = { canvasRef?.stepZoom(1.18f) })
+                                SmallBarButton(LinenIcons.LockOpen, "Lock canvas", onClick = { lockCanvas(true) })
+                                SmallBarButton(LinenIcons.Minus, "Zoom out", onClick = { canvasRef?.stepZoom(0.85f, animate = true) })
+                                ZoomPercentBadge(zoomReadout)
+                                SmallBarButton(LinenIcons.Plus, "Zoom in", onClick = { canvasRef?.stepZoom(1.18f, animate = true) })
                                 SmallBarButton(LinenIcons.Reset, "Reset zoom", onClick = { canvasRef?.resetView() })
                                 if (isMaximizedCanvas) {
                                     SmallBarButton(LinenIcons.CanvasCollapse, "Exit unlimited canvas", open = true, onClick = { leaveMaximizedCanvas() })
@@ -2640,8 +2645,8 @@ fun EditorScreen(
                         }
                     }
 
-                    // What was copied or cut can be pasted on any page.
-                    if (canvasClipboard != null && !canvasClipboard!!.isEmpty && drawingShapeKind == null && connectingFromShapeId == null && !selectingBeautifyBox) {
+                    // What was copied or cut can be pasted on any page. On a locked canvas only the lasso, which copies, brings the button.
+                    if (canvasClipboard != null && !canvasClipboard!!.isEmpty && (!canvasLocked || activeTool == EditorTool.LASSO) && drawingShapeKind == null && connectingFromShapeId == null && !selectingBeautifyBox) {
                         // Above the selection bar where the two would meet
                         var pasteWidth by remember { mutableStateOf(98.dp) }
                         val meets = somethingSelected && selectionBarWidth > smallRoom - (pasteWidth + 16.dp) * 2
@@ -2672,70 +2677,85 @@ fun EditorScreen(
                         }
                     }
 
-                    TopBar(
-                        sizes = topBarSizes,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .onDoubleTap(initialNote.id) { showSecondBar = !showSecondBar },
-                        back = { TopBarButton(LinenIcons.BarBack, "Back", onClick = { goBack() }, width = topBarSizes.back, shift = 4.dp) },
-                        tools = {
-                            toolbarTools.forEach { tool ->
-                                ToolButton(
-                                    tool = tool,
-                                    selected = if (tool == EditorTool.RULER) rulerState.visible else activeTool == tool,
-                                    inkColor = activeColor,
-                                    eraserMode = eraserMode,
-                                    onClick = { onToolTapped(tool) },
-                                    width = topBarSizes.tool(tool),
-                                    modifier = Modifier.opensPanel(tool),
-                                )
-                            }
-                            Spacer(Modifier.width(TopBarSizes.BEFORE_COLORS))
-                            presetColors.forEachIndexed { idx, argb ->
-                                val inUse = idx == selectedPresetIdx && activeTool != EditorTool.AI_PEN
-                                InkOrbButton(
-                                    color = Color(argb.toInt()),
-                                    selected = inUse,
-                                    description = "Color ${idx + 1}",
-                                    onClick = {
-                                        if (inUse) {
-                                            switchPanel(ActivePopover.COLOR)
-                                        } else {
-                                            selectedPresetIdx = idx
-                                            leaveRainbowPen()
-                                            if (popover != ActivePopover.COLOR) popover = ActivePopover.NONE
-                                        }
-                                    },
-                                    width = topBarSizes.color,
-                                    modifier = Modifier.opensPanel(idx),
-                                )
-                            }
-                        },
-                        afterTools = { SecondBarToggleButton(expanded = showSecondBar, onClick = { showSecondBar = !showSecondBar }, width = topBarSizes.toggle) },
-                        actions = {
-                            TopBarButton(LinenIcons.BarUndo, "Undo", onClick = { performUndo() }, width = topBarSizes.button, enabled = canUndo)
-                            TopBarButton(LinenIcons.BarRedo, "Redo", onClick = { performRedo() }, width = topBarSizes.button, enabled = canRedo)
-                            Box {
-                                TopBarButton(
-                                    LinenIcons.BarShare,
-                                    "Share or export",
-                                    onClick = { switchPanel(ActivePopover.EXPORT) },
-                                    width = topBarSizes.button,
-                                    open = popover == ActivePopover.EXPORT && !openedInSecondBar,
-                                )
-                                ShareMenu(inSecondBar = false)
-                            }
-                            TopBarButton(
-                                LinenIcons.BarMore,
-                                "More options",
-                                onClick = { switchPanel(ActivePopover.MORE) },
-                                width = topBarSizes.button,
-                                open = popover == ActivePopover.MORE && !openedInSecondBar,
-                                tint = Color(0xFFCFCFCF),
-                                modifier = Modifier.opensPanel(ActivePopover.MORE),
-                            )
-                        },
-                    )
+                    // Unlike what floats over the page, the bar follows the theme. On a locked canvas the buttons that lead away from the
+                    // page are gone, but they leave their room free, so that the tools stay where they are.
+                    NoteFlowTheme(darkTheme = isDark) {
+                        TopBar(
+                            sizes = topBarSizes,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .onDoubleTap(initialNote.id) { if (!canvasLocked) showSecondBar = !showSecondBar },
+                            back = {
+                                if (canvasLocked) Spacer(Modifier.width(topBarSizes.back))
+                                else TopBarButton(LinenIcons.BarBack, "Back", onClick = { goBack() }, width = topBarSizes.back, shift = 4.dp)
+                            },
+                            tools = {
+                                toolbarTools.forEach { tool ->
+                                    ToolButton(
+                                        tool = tool,
+                                        selected = if (tool == EditorTool.RULER) rulerState.visible else activeTool == tool,
+                                        inkColor = activeColor,
+                                        eraserMode = eraserMode,
+                                        onClick = { onToolTapped(tool) },
+                                        width = topBarSizes.tool(tool),
+                                        modifier = Modifier.opensPanel(tool),
+                                    )
+                                }
+                                Spacer(Modifier.width(TopBarSizes.BEFORE_COLORS))
+                                presetColors.forEachIndexed { idx, argb ->
+                                    val inUse = idx == selectedPresetIdx && activeTool != EditorTool.AI_PEN
+                                    InkOrbButton(
+                                        color = Color(argb.toInt()),
+                                        selected = inUse,
+                                        description = "Color ${idx + 1}",
+                                        onClick = {
+                                            if (inUse) {
+                                                switchPanel(ActivePopover.COLOR)
+                                            } else {
+                                                selectedPresetIdx = idx
+                                                leaveRainbowPen()
+                                                if (popover != ActivePopover.COLOR) popover = ActivePopover.NONE
+                                            }
+                                        },
+                                        width = topBarSizes.color,
+                                        modifier = Modifier.opensPanel(idx),
+                                    )
+                                }
+                            },
+                            afterTools = {
+                                if (canvasLocked) Spacer(Modifier.width(topBarSizes.toggle))
+                                else SecondBarToggleButton(expanded = showSecondBar, onClick = { showSecondBar = !showSecondBar }, width = topBarSizes.toggle)
+                            },
+                            actions = {
+                                TopBarButton(LinenIcons.BarUndo, "Undo", onClick = { performUndo() }, width = topBarSizes.button, enabled = canUndo)
+                                TopBarButton(LinenIcons.BarRedo, "Redo", onClick = { performRedo() }, width = topBarSizes.button, enabled = canRedo)
+                                if (canvasLocked) {
+                                    Spacer(Modifier.width(topBarSizes.button))
+                                    TopBarButton(LinenIcons.Lock, "Unlock", onClick = { lockCanvas(false) }, width = topBarSizes.button, open = true)
+                                } else {
+                                    Box {
+                                        TopBarButton(
+                                            LinenIcons.BarShare,
+                                            "Share or export",
+                                            onClick = { switchPanel(ActivePopover.EXPORT) },
+                                            width = topBarSizes.button,
+                                            open = popover == ActivePopover.EXPORT && !openedInSecondBar,
+                                        )
+                                        ShareMenu(inSecondBar = false)
+                                    }
+                                    TopBarButton(
+                                        LinenIcons.BarMore,
+                                        "More options",
+                                        onClick = { switchPanel(ActivePopover.MORE) },
+                                        width = topBarSizes.button,
+                                        open = popover == ActivePopover.MORE && !openedInSecondBar,
+                                        tint = NoteFlowColors.TextSecondary,
+                                        modifier = Modifier.opensPanel(ActivePopover.MORE),
+                                    )
+                                }
+                            },
+                        )
+                    }
 
                     if (popover == ActivePopover.BRUSH) {
                         BrushSettingsPopover(
@@ -2763,28 +2783,30 @@ fun EditorScreen(
                     }
 
                     if (popover == ActivePopover.COLOR) {
-                        ColorPickerPopover(
-                            colorArgb = activeColorArgb,
-                            opacity = activeOpacity,
-                            strokeWidth = activeWidth,
-                            onColorChange = { setActivePresetColor(it) },
-                            onOpacityChange = {
-                                activeOpacity = it
-                                toolOpacities[activeTool] = it
-                            },
-                            onStrokeWidthChange = {
-                                activeWidth = it
-                                toolWidths[activeTool] = it
-                            },
-                            onPickEyedropper = {
-                                toolBeforeEyedropper = activeTool.takeIf { it.isDrawingTool && it != EditorTool.AI_PEN } ?: EditorTool.BALLPOINT
-                                activeTool = EditorTool.EYEDROPPER
-                                popover = ActivePopover.NONE
-                                showBanner("Tap anywhere on a page to pick a color")
-                            },
-                            onBlackPaper = paperColor == PaperColor.BLACK,
-                            modifier = panelPlace,
-                        )
+                        NoteFlowTheme(darkTheme = isDark) {
+                            ColorPickerPopover(
+                                colorArgb = activeColorArgb,
+                                opacity = activeOpacity,
+                                strokeWidth = activeWidth,
+                                onColorChange = { setActivePresetColor(it) },
+                                onOpacityChange = {
+                                    activeOpacity = it
+                                    toolOpacities[activeTool] = it
+                                },
+                                onStrokeWidthChange = {
+                                    activeWidth = it
+                                    toolWidths[activeTool] = it
+                                },
+                                onPickEyedropper = {
+                                    toolBeforeEyedropper = activeTool.takeIf { it.isDrawingTool && it != EditorTool.AI_PEN } ?: EditorTool.BALLPOINT
+                                    activeTool = EditorTool.EYEDROPPER
+                                    popover = ActivePopover.NONE
+                                    showBanner("Tap anywhere on a page to pick a color")
+                                },
+                                paper = paperColor,
+                                modifier = panelPlace,
+                            )
+                        }
                     }
 
                     if (!isDrawingCanvas && popover == ActivePopover.BEAUTIFY) {
@@ -3461,6 +3483,27 @@ fun EditorScreen(
             InkTextField(value = newTitle, onValueChange = { newTitle = it }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         }
     }
+}
+
+@Stable
+private class ZoomReadoutState(initialPercent: Int = 100) {
+    var percent by mutableIntStateOf(initialPercent)
+}
+
+@Composable
+private fun ZoomPercentBadge(zoomReadout: ZoomReadoutState) {
+    val density = LocalDensity.current
+    Text(
+        "${zoomReadout.percent}%",
+        color = NoteFlowColors.TextPrimary,
+        fontFamily = NoteFlowFonts.Label,
+        fontSize = 12.sp,
+        lineHeight = 14.sp,
+        fontWeight = FontWeight.Bold,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        modifier = Modifier.widthIn(min = maxOf(44.dp, with(density) { 12.sp.toDp() } * 2.45f)),
+    )
 }
 
 @Composable

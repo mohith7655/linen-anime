@@ -22,9 +22,9 @@ import androidx.compose.ui.unit.sp
 import com.noteflow.pad.engine.RainbowInk
 import com.noteflow.pad.model.EditorTool
 import com.noteflow.pad.model.EraserMode
-import com.noteflow.pad.ui.theme.LinenBrand
 import com.noteflow.pad.ui.theme.NoteFlowColors
 import com.noteflow.pad.ui.theme.NoteFlowFonts
+import com.noteflow.pad.ui.theme.SuminekoBrand
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -138,7 +138,7 @@ fun BrushSettingsPopover(
 @Composable
 private fun StrokePreview(tool: EditorTool, strokeWidth: Float, opacity: Float, ink: Color, rainbow: Boolean) {
     val isEraser = tool == EditorTool.ERASER
-    val color = if (isEraser || ink.luminance() > 0.85f) LinenBrand.Sumi else ink
+    val color = if (isEraser || ink.luminance() > 0.85f) SuminekoBrand.Ink else ink
     Canvas(modifier = Modifier.fillMaxWidth().height(60.dp)) {
         val padX = size.width * 0.08f
         val span = size.width - padX * 2f

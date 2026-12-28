@@ -11,6 +11,8 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.RenderNode
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -20,6 +22,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.widget.OverScroller
+import androidx.annotation.RequiresApi
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -27,6 +30,7 @@ import androidx.input.motionprediction.MotionEventPredictor
 import com.noteflow.pad.R
 import com.noteflow.pad.engine.DiagramLogic
 import com.noteflow.pad.engine.EraserEngine
+import com.noteflow.pad.engine.HighRefreshRate
 import com.noteflow.pad.engine.PageRenderer
 import com.noteflow.pad.engine.Picking
 import com.noteflow.pad.engine.RainbowInk
@@ -56,6 +60,7 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import java.util.concurrent.Executors
 
 /**
  * Continuous vertically-stacked multi-page stylus canvas tuned for Xiaomi Pad 8 & Focus Pen.
@@ -482,8 +487,17 @@ class StylusCanvasView(context: Context) : View(context) {
     private var singlePanStartY: Float = 0f
     private var singlePanLastX: Float = 0f
     private var singlePanLastY: Float = 0f
+    private var singlePanStartPanX: Float = 0f
+    private var singlePanStartPanY: Float = 0f
+    private var singlePanStartZoom: Float = 1f
+    private var singlePanMaxTravel: Float = 0f
     private var singlePanActivated: Boolean = false
     private var dismissingPopoverGesture: Boolean = false
+
+    // Once a stylus joins a touch sequence, every finger that was already on the glass (or joins later)
+    // belongs to the writing hand. Keep ignoring it until the whole sequence has ended, so a palm that
+    // is left behind after the pen lifts cannot turn into a pinch, pan, tap or stroke.
+    private var stylusOwnsTouchSequence: Boolean = false
 
     // A second tap or a palm often touches the paper while a panel is being tapped away. Until this time
     // a new contact must first travel like a stroke. Its events wait here and are replayed once it does.
@@ -515,6 +529,9 @@ class StylusCanvasView(context: Context) : View(context) {
     private var navStartDist: Float = 0f
     private var navStartMidX: Float = 0f
     private var navStartMidY: Float = 0f
+    private var navStartPanX: Float = 0f
+    private var navStartPanY: Float = 0f
+    private var navStartZoom: Float = 1f
     private var navLastMidX: Float = 0f
     private var navLastMidY: Float = 0f
     private var navLastDist: Float = 0f
@@ -545,43 +562,455 @@ class StylusCanvasView(context: Context) : View(context) {
     private val wetPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val wetHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val wetCorePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val dryBlitPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val dryDestRect = RectF()
     private val reusableEraserFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val reusableEraserRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
-    // 2-slot offscreen dry-ink page cache so 120Hz/144Hz wet-ink frames cost O(1) regardless of page stroke count!
-    private class DryPageSlot {
-        var pageId: String = ""
-        var strokesRef: List<InkStroke>? = null
-        var shapesRef: List<ShapeItem>? = null
-        var imagesRef: List<com.noteflow.pad.model.EmbeddedImageItem>? = null
-        var paperColorId: String = ""
-        var paperTemplateId: String = ""
-        var pageWidth: Float = 0f
-        var pageHeight: Float = 0f
-        var drawBoundary: Boolean = true
-        var renderScale: Float = 1f
-        var lastUsedTick: Int = 0
-        var bitmap: Bitmap? = null
-        var bitmapCanvas: Canvas? = null
-
-        fun invalidate() {
-            pageId = ""
-            strokesRef = null
-            shapesRef = null
-            imagesRef = null
+    // GPU cache for the static part of a page. Paper, images, highlighters and shapes stay one
+    // RenderNode display list. Dry ink is rasterised once into a transparent RGBA bitmap, so a
+    // dense page costs one textured quad per frame instead of re-painting every stroke on the GPU.
+    // A committed stroke is drawn straight into that bitmap on lift (O(1)); zoom uses a sharper
+    // bitmap after the pinch has settled, so resizing never rebuilds the page inside the gesture.
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private class PageRenderNodeCache(
+        private val maxSlots: Int = 4,
+        private val post: (Runnable) -> Unit,
+        private val onReady: () -> Unit,
+    ) {
+        companion object {
+            private const val MAX_INK_BYTES = 96L * 1024 * 1024
+            private const val MAX_INK_PIXELS = 16_000_000L
+            private const val MAX_INK_SIDE = 4096
+            // One worker keeps the UI thread free while still letting both visible pages queue builds.
+            private val INK_BUILD_EXECUTOR = Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "linen-ink-cache").apply {
+                    isDaemon = true
+                    priority = Thread.NORM_PRIORITY - 1
+                }
+            }
         }
 
-        fun release() {
-            invalidate()
-            bitmap?.recycle()
-            bitmap = null
-            bitmapCanvas = null
+        class Slot {
+            var pageId: String = ""
+            var lastUsedTick: Int = 0
+            val baseNode: RenderNode = RenderNode("page_base")
+            val textNode: RenderNode = RenderNode("page_text")
+
+            var strokesRef: List<InkStroke>? = null
+            var shapesRef: List<ShapeItem>? = null
+            var imagesRef: List<com.noteflow.pad.model.EmbeddedImageItem>? = null
+            var textsRef: List<BeautifiedTextItem>? = null
+            var highlighterRef: List<InkStroke> = emptyList()
+            var paperColorId: String = ""
+            var paperTemplateId: String = ""
+            var pageWidth: Float = 0f
+            var pageHeight: Float = 0f
+            var drawBackground: Boolean = true
+            var drawBoundary: Boolean = true
+
+            var inkBitmap: Bitmap? = null
+            var inkCanvas: Canvas? = null
+            var inkScale: Float = 0f
+            var inkLeft: Float = 0f
+            var inkTop: Float = 0f
+            var inkRight: Float = 0f
+            var inkBottom: Float = 0f
+            var inkStrokesRef: List<InkStroke>? = null
+            var inkPaperColorId: String = ""
+            var inkPageWidth: Float = 0f
+            var inkPageHeight: Float = 0f
+            var inkFailedRef: List<InkStroke>? = null
+            @Volatile var inkBuildToken: Int = 0
+            var inkBuildStrokesRef: List<InkStroke>? = null
+            var inkBuildScale: Float = 0f
+
+            fun release() {
+                inkBuildToken++
+                pageId = ""
+                strokesRef = null
+                shapesRef = null
+                imagesRef = null
+                textsRef = null
+                highlighterRef = emptyList()
+                baseNode.discardDisplayList()
+                textNode.discardDisplayList()
+                inkBitmap = null
+                inkCanvas = null
+                inkScale = 0f
+                inkStrokesRef = null
+                inkPaperColorId = ""
+                inkPageWidth = 0f
+                inkPageHeight = 0f
+                inkFailedRef = null
+                inkBuildStrokesRef = null
+                inkBuildScale = 0f
+            }
+        }
+
+        private val slots = ArrayList<Slot>(maxSlots)
+        private val inkPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val inkDst = RectF()
+        private var clock = 0
+
+        private fun recordNode(node: RenderNode, w: Int, h: Int, draw: (Canvas) -> Unit) {
+            node.setPosition(0, 0, w.coerceAtLeast(1), h.coerceAtLeast(1))
+            node.setClipToBounds(false)
+            val rec = node.beginRecording()
+            try {
+                draw(rec)
+            } finally {
+                node.endRecording()
+            }
+        }
+
+        private fun extractHighlighters(strokes: List<InkStroke>): List<InkStroke> {
+            val out = ArrayList<InkStroke>()
+            for (s in strokes) {
+                if (s.tool == EditorTool.HIGHLIGHTER.name) out.add(s)
+            }
+            return out
+        }
+
+        private fun sameRefs(a: List<InkStroke>, b: List<InkStroke>): Boolean {
+            if (a.size != b.size) return false
+            for (i in a.indices) {
+                if (a[i] !== b[i]) return false
+            }
+            return true
+        }
+
+        private fun obtainSlot(pageId: String): Slot {
+            val existing = slots.firstOrNull { it.pageId == pageId }
+            if (existing != null) return existing
+            if (slots.size < maxSlots) {
+                return Slot().also { slots.add(it) }
+            }
+            val lru = slots.minBy { it.lastUsedTick }
+            lru.release()
+            return lru
+        }
+
+        private fun dropInk(slot: Slot) {
+            // Do not recycle here: the RenderThread may still hold last frame's texture for a beat.
+            slot.inkBuildToken++
+            slot.inkBitmap = null
+            slot.inkCanvas = null
+            slot.inkScale = 0f
+            slot.inkStrokesRef = null
+            slot.inkPaperColorId = ""
+            slot.inkPageWidth = 0f
+            slot.inkPageHeight = 0f
+            slot.inkFailedRef = null
+            slot.inkBuildStrokesRef = null
+            slot.inkBuildScale = 0f
+        }
+
+        private fun makeRoomForInk(using: Slot, newBytes: Long) {
+            var total = newBytes
+            for (s in slots) if (s !== using) total += (s.inkBitmap?.allocationByteCount ?: 0).toLong()
+            if (total <= MAX_INK_BYTES) return
+            val others = slots.filter { it !== using && it.inkBitmap != null }.sortedBy { it.lastUsedTick }
+            for (s in others) {
+                if (total <= MAX_INK_BYTES) break
+                total -= (s.inkBitmap?.allocationByteCount ?: 0).toLong()
+                dropInk(s)
+            }
+        }
+
+        private fun strokeFitsInk(stroke: InkStroke, l: Float, t: Float, r: Float, b: Float): Boolean {
+            if (stroke.points.isEmpty()) return true
+            val raw = stroke.rawBounds()
+            val pad = maxOf(24f, stroke.width * 4f)
+            return raw.left - pad >= l && raw.right + pad <= r && raw.top - pad >= t && raw.bottom + pad <= b
+        }
+
+        private class BuiltInk(
+            val bitmap: Bitmap,
+            val canvas: Canvas,
+            val left: Float,
+            val top: Float,
+            val right: Float,
+            val bottom: Float,
+        )
+
+        /**
+         * Draws the dry ink of one immutable stroke list into a bitmap-sized snapshot. This is
+         * deliberately free of View/state access: it runs on the ink-cache worker, so opening a
+         * dense page never blocks the frame that first shows it.
+         */
+        private fun buildInkBitmap(
+            strokes: List<InkStroke>,
+            pW: Float,
+            pH: Float,
+            darkPaper: Boolean,
+            scale: Float,
+        ): BuiltInk? {
+            var left = 0f
+            var top = 0f
+            var right = pW
+            var bottom = pH
+            for (s in strokes) {
+                if (s.tool == EditorTool.HIGHLIGHTER.name || s.points.isEmpty()) continue
+                val raw = s.rawBounds()
+                val pad = maxOf(24f, s.width * 4f)
+                left = minOf(left, raw.left - pad)
+                top = minOf(top, raw.top - pad)
+                right = maxOf(right, raw.right + pad)
+                bottom = maxOf(bottom, raw.bottom + pad)
+            }
+            val bw = ceil((right - left) * scale).toInt().coerceAtLeast(1)
+            val bh = ceil((bottom - top) * scale).toInt().coerceAtLeast(1)
+            if (bw > MAX_INK_SIDE || bh > MAX_INK_SIDE || bw.toLong() * bh > MAX_INK_PIXELS) return null
+            val bitmap = try {
+                Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+            } catch (_: Throwable) {
+                return null
+            }
+            val inkCanvas = Canvas(bitmap)
+            inkCanvas.scale(scale, scale)
+            inkCanvas.translate(-left, -top)
+            for (s in strokes) {
+                if (s.tool != EditorTool.HIGHLIGHTER.name && s.points.isNotEmpty()) {
+                    PageRenderer.drawStroke(inkCanvas, s, selected = false, darkPaper = darkPaper)
+                }
+            }
+            return BuiltInk(bitmap, inkCanvas, left, top, right, bottom)
+        }
+
+        private fun ensureInkBitmap(
+            slot: Slot,
+            page: PageData,
+            pW: Float,
+            pH: Float,
+            darkPaper: Boolean,
+            scale: Float,
+        ) {
+            val strokes = page.content.strokes
+            if (slot.inkFailedRef === strokes) return
+            if (slot.inkBuildStrokesRef === strokes && slot.inkBuildScale == scale) return
+            // Cancels a build for a superseded revision/scale (its posted result will see the new token).
+            dropInk(slot)
+            val token = slot.inkBuildToken
+            slot.inkBuildStrokesRef = strokes
+            slot.inkBuildScale = scale
+            val pageId = page.id
+            INK_BUILD_EXECUTOR.execute {
+                if (slot.inkBuildToken != token) return@execute
+                val built = buildInkBitmap(strokes, pW, pH, darkPaper, scale)
+                post(Runnable {
+                    if (slot.inkBuildToken != token || slot.pageId != pageId) return@Runnable
+                    slot.inkBuildStrokesRef = null
+                    slot.inkBuildScale = 0f
+                    if (built == null) {
+                        slot.inkFailedRef = strokes
+                    } else {
+                        makeRoomForInk(slot, built.bitmap.allocationByteCount.toLong())
+                        slot.inkBitmap = built.bitmap
+                        slot.inkCanvas = built.canvas
+                        slot.inkScale = scale
+                        slot.inkLeft = built.left
+                        slot.inkTop = built.top
+                        slot.inkRight = built.right
+                        slot.inkBottom = built.bottom
+                        slot.inkStrokesRef = strokes
+                        slot.inkPaperColorId = page.paperColor
+                        slot.inkPageWidth = pW
+                        slot.inkPageHeight = pH
+                        slot.inkFailedRef = null
+                    }
+                    onReady()
+                })
+            }
+        }
+
+        fun syncAndDrawDry(
+            canvas: Canvas,
+            page: PageData,
+            pW: Float,
+            pH: Float,
+            template: PaperTemplate,
+            paperColor: PaperColor,
+            drawBackground: Boolean,
+            drawBoundary: Boolean,
+            inkBitmapScale: Float = 1f,
+            inkBitmapEnabled: Boolean = true,
+            allowInkRescale: Boolean = false,
+            liveHighlighter: InkStroke? = null,
+        ): Slot {
+            val slot = obtainSlot(page.id)
+            slot.lastUsedTick = ++clock
+            val w = ceil(pW).toInt().coerceAtLeast(1)
+            val h = ceil(pH).toInt().coerceAtLeast(1)
+            val samePage = slot.pageId == page.id
+            val strokesChanged = !samePage || slot.strokesRef !== page.content.strokes
+            val currentHighlighters = if (strokesChanged) extractHighlighters(page.content.strokes) else slot.highlighterRef
+            val highlightersDirty = strokesChanged && !sameRefs(currentHighlighters, slot.highlighterRef)
+
+            val baseDirty = !samePage ||
+                slot.imagesRef !== page.content.images ||
+                slot.shapesRef !== page.content.shapes ||
+                slot.paperColorId != page.paperColor ||
+                slot.paperTemplateId != page.paperTemplate ||
+                slot.pageWidth != pW ||
+                slot.pageHeight != pH ||
+                slot.drawBackground != drawBackground ||
+                slot.drawBoundary != drawBoundary ||
+                highlightersDirty ||
+                !slot.baseNode.hasDisplayList()
+
+            if (baseDirty) {
+                recordNode(slot.baseNode, w, h) { rec ->
+                    PageRenderer.renderBaseLayers(
+                        canvas = rec,
+                        pageWidth = pW,
+                        pageHeight = pH,
+                        template = template,
+                        paperColor = paperColor,
+                        content = page.content,
+                        drawPaperBoundary = drawBoundary,
+                        drawPaperBackground = drawBackground,
+                    )
+                }
+                slot.imagesRef = page.content.images
+                slot.shapesRef = page.content.shapes
+                slot.paperTemplateId = page.paperTemplate
+                slot.pageWidth = pW
+                slot.pageHeight = pH
+                slot.drawBackground = drawBackground
+                slot.drawBoundary = drawBoundary
+                slot.highlighterRef = currentHighlighters
+            }
+
+            val darkPaper = paperColor == PaperColor.BLACK
+            if (!inkBitmapEnabled) {
+                dropInk(slot)
+            } else {
+                val existing = slot.inkBitmap
+                if (existing != null) {
+                    val sameInk = slot.inkStrokesRef === page.content.strokes &&
+                        slot.inkPaperColorId == page.paperColor &&
+                        slot.inkPageWidth == pW &&
+                        slot.inkPageHeight == pH
+                    val scaleMismatch = sameInk && abs(slot.inkScale - inkBitmapScale) > 0.01f
+                    if (!sameInk || (scaleMismatch && allowInkRescale)) {
+                        dropInk(slot)
+                    }
+                }
+                if (slot.inkBitmap == null) {
+                    // The first frame keeps drawing the real vector strokes. A denser bitmap is
+                    // prepared on the worker and swapped in on a later frame, without a UI stall.
+                    ensureInkBitmap(slot, page, pW, pH, darkPaper, inkBitmapScale)
+                }
+            }
+
+            slot.pageId = page.id
+            slot.paperColorId = page.paperColor
+            slot.strokesRef = page.content.strokes
+
+            canvas.drawRenderNode(slot.baseNode)
+            if (liveHighlighter != null) {
+                // A highlighter is translucent and belongs below the ink. The restored drawing
+                // order is base → live highlighter → cached ink, so highlighting a dense page
+                // stays as fast as writing on it.
+                PageRenderer.drawStroke(canvas, liveHighlighter, selected = false, darkPaper = darkPaper, cacheable = false)
+            }
+            val ink = slot.inkBitmap
+            if (inkBitmapEnabled && ink != null) {
+                inkDst.set(slot.inkLeft, slot.inkTop, slot.inkRight, slot.inkBottom)
+                canvas.drawBitmap(ink, null, inkDst, inkPaint)
+            } else {
+                for (s in page.content.strokes) {
+                    if (s.tool != EditorTool.HIGHLIGHTER.name && s.points.isNotEmpty()) {
+                        PageRenderer.drawStroke(canvas, s, selected = false, darkPaper = darkPaper)
+                    }
+                }
+            }
+            return slot
+        }
+
+        fun syncAndDrawText(
+            context: Context,
+            canvas: Canvas,
+            slot: Slot,
+            page: PageData,
+            paperColor: PaperColor,
+            pW: Float,
+            pH: Float,
+        ) {
+            val w = ceil(pW).toInt().coerceAtLeast(1)
+            val h = ceil(pH).toInt().coerceAtLeast(1)
+            if (slot.textsRef !== page.content.texts || slot.paperColorId != page.paperColor || !slot.textNode.hasDisplayList()) {
+                recordNode(slot.textNode, w, h) { rec ->
+                    PageRenderer.renderTextLayer(
+                        context = context,
+                        canvas = rec,
+                        content = page.content,
+                        paperColor = paperColor,
+                    )
+                }
+                slot.textsRef = page.content.texts
+            }
+            if (page.content.texts.isNotEmpty()) {
+                canvas.drawRenderNode(slot.textNode)
+            }
+        }
+
+        fun appendCommittedStroke(oldStrokesRef: List<InkStroke>, updatedPage: PageData, finalStroke: InkStroke) {
+            val slot = slots.firstOrNull {
+                it.pageId == updatedPage.id &&
+                    it.strokesRef === oldStrokesRef &&
+                    it.shapesRef === updatedPage.content.shapes &&
+                    it.imagesRef === updatedPage.content.images &&
+                    it.paperColorId == updatedPage.paperColor &&
+                    it.paperTemplateId == updatedPage.paperTemplate
+            } ?: return
+            val w = ceil(slot.pageWidth).toInt().coerceAtLeast(1)
+            val h = ceil(slot.pageHeight).toInt().coerceAtLeast(1)
+            val paperColor = PaperColor.fromId(updatedPage.paperColor)
+            val darkPaper = paperColor == PaperColor.BLACK
+            if (finalStroke.tool == EditorTool.HIGHLIGHTER.name) {
+                recordNode(slot.baseNode, w, h) { rec ->
+                    PageRenderer.renderBaseLayers(
+                        canvas = rec,
+                        pageWidth = slot.pageWidth,
+                        pageHeight = slot.pageHeight,
+                        template = PaperTemplate.fromId(updatedPage.paperTemplate),
+                        paperColor = paperColor,
+                        content = updatedPage.content,
+                        drawPaperBoundary = slot.drawBoundary,
+                        drawPaperBackground = slot.drawBackground,
+                    )
+                }
+                slot.highlighterRef = extractHighlighters(updatedPage.content.strokes)
+                // Highlighters live in the base display list, not in the ink bitmap. The dry ink
+                // is the same list of objects, so it stays valid under the new list wrapper.
+                if (slot.inkStrokesRef === oldStrokesRef) slot.inkStrokesRef = updatedPage.content.strokes
+            } else {
+                val inkCanvas = slot.inkCanvas
+                if (inkCanvas != null && slot.inkStrokesRef === oldStrokesRef &&
+                    strokeFitsInk(finalStroke, slot.inkLeft, slot.inkTop, slot.inkRight, slot.inkBottom)
+                ) {
+                    PageRenderer.drawStroke(inkCanvas, finalStroke, selected = false, darkPaper = darkPaper)
+                    slot.inkStrokesRef = updatedPage.content.strokes
+                } else if (slot.inkStrokesRef === oldStrokesRef) {
+                    // The mark goes past the bitmap rectangle. Forget the old content reference so
+                    // the next frame rebuilds at the wider bounds instead of clipping the mark.
+                    slot.inkStrokesRef = null
+                }
+            }
+            slot.strokesRef = updatedPage.content.strokes
+            slot.lastUsedTick = ++clock
+        }
+
+        fun releaseAll() {
+            slots.forEach { it.release() }
+            slots.clear()
         }
     }
-    private val dryPageSlots = arrayOf(DryPageSlot(), DryPageSlot())
-    private var drySlotClock = 0
+
+    private val pageRenderNodeCache: PageRenderNodeCache? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            PageRenderNodeCache(4, { post(it) }, { invalidate() })
+        } else null
 
     // Dirty-check state for reserveRulerEnds() so we don't query root WindowInsets on every 144Hz frame
     private var lastReservedRuler: RulerState? = null
@@ -769,6 +1198,7 @@ class StylusCanvasView(context: Context) : View(context) {
     companion object {
         const val PAGE_GAP = 36f
         private const val STYLUS_GRACE_MS = 180L
+        private const val STYLUS_PALM_GUARD_MS = 900L
         private const val HOVER_STALE_MS = 400L
         private const val STYLUS_HOLD_MS = 420L
 
@@ -799,6 +1229,9 @@ class StylusCanvasView(context: Context) : View(context) {
         /** The fingers and the side of the hand that holds the pen touch the screen this close to its tip. */
         private const val WRITING_HAND_DP = 250f
 
+        /** A finger that has only shifted this little since it came down, right before the pen, is a resting hand and not a scroll. */
+        private const val HAND_REVERT_MAX_DP = 48f
+
         /** A finger that stays longer on an end of the ruler only holds it. */
         private const val LONGEST_TAP_MS = 700L
 
@@ -819,7 +1252,7 @@ class StylusCanvasView(context: Context) : View(context) {
         private const val PALM_MAX_MAJOR_DP = 68f
         private const val MID_DRAG_PALM_SIZE = 0.78f
         private const val MID_DRAG_PALM_MAJOR_DP = 88f
-        private const val PINCH_DEADZONE_RATIO = 0.08f
+        private const val PINCH_DEADZONE_RATIO = 0.032f
 
         /** How far the dashed box stands off a single text, and off several things. */
         private const val ONE_PAD = 10f
@@ -832,23 +1265,23 @@ class StylusCanvasView(context: Context) : View(context) {
         private const val TICK = 12f
 
         // The full-screen page holds on to its width: a pinch has to be meant, and a small one does not last.
-        private const val FULL_WIDTH_PINCH_DEADZONE = 0.16f
+        private const val FULL_WIDTH_PINCH_DEADZONE = 0.085f
         private const val FULL_WIDTH_SNAP = 1.12f
-        private const val GLIDE_MS = 170L
+        private const val GLIDE_MS = 150L
         private const val FLING_WINDOW_MS = 150L
         private const val FLING_STALE_MS = 120L
 
-        // Marks on the paper that are not a part of it, for light and for black paper
-        private const val MARK = 0xFF4A5866.toInt()
-        private const val MARK_ON_BLACK = 0xFF8A99A8.toInt()
-        private const val INK = 0xFF1C1C1E.toInt()
-        private const val CHALK = 0xFFECEAE4.toInt()
-        private const val PAPER = 0xFFFCFCFA.toInt()
-        private const val PAPER_PRESSED = 0xFFE4E8EC.toInt()
-        private const val PAPER_AT_NIGHT = 0xFF252629.toInt()
-        private const val PAPER_AT_NIGHT_PRESSED = 0xFF38383C.toInt()
-        private const val PAGE_NUMBER = 0xFF636366.toInt()
-        private const val PAGE_NUMBER_AT_NIGHT = 0xFF8E8D87.toInt()
+        // Marks on the paper that are not a part of it, for light and for black paper, in the colors of SuminekoBrand
+        private const val MARK = 0xFF8A5A36.toInt()
+        private const val MARK_ON_BLACK = 0xFFD6A576.toInt()
+        private const val INK = 0xFF2B2420.toInt()
+        private const val CHALK = 0xFFF3EAD7.toInt()
+        private const val PAPER = 0xFFFDF9EF.toInt()
+        private const val PAPER_PRESSED = 0xFFEBD9BD.toInt()
+        private const val PAPER_AT_NIGHT = 0xFF28211C.toInt()
+        private const val PAPER_AT_NIGHT_PRESSED = 0xFF3D342B.toInt()
+        private const val PAGE_NUMBER = 0xFF6E6153.toInt()
+        private const val PAGE_NUMBER_AT_NIGHT = 0xFFB8AB95.toInt()
     }
 
     private fun recomputePageLayout() {
@@ -953,6 +1386,15 @@ class StylusCanvasView(context: Context) : View(context) {
         pulsePhase = 0f
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        boostFrameRate()
+    }
+
+    private fun boostFrameRate() {
+        HighRefreshRate.voteForCanvas(this)
+    }
+
     override fun onDetachedFromWindow() {
         cancelRadialTimer()
         stopPulse()
@@ -962,7 +1404,9 @@ class StylusCanvasView(context: Context) : View(context) {
         dropHeldTouch()
         dropAddPagePress()
         dropWaitingFinger()
-        dryPageSlots.forEach { it.release() }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            pageRenderNodeCache?.releaseAll()
+        }
         super.onDetachedFromWindow()
     }
 
@@ -1208,6 +1652,7 @@ class StylusCanvasView(context: Context) : View(context) {
 
     /** Moves the page in a moment, and not at once. [moveTo] gets how much of the way is done. */
     private fun startGlide(moveTo: (Float) -> Unit) {
+        boostFrameRate()
         moveTo(0f)
         glide = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = GLIDE_MS
@@ -1475,28 +1920,43 @@ class StylusCanvasView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun stepZoom(deltaFactor: Float) {
+    fun stepZoom(deltaFactor: Float, animate: Boolean = false) {
         if (zoomLocked || width <= 0 || height <= 0) return
         stopFling()
         finishGlide()
         val spans = effectiveFillsWidth && pages.isNotEmpty()
         val read = pageBeingRead()
         if (spans) fitTo(read)
-        val oldZoom = zoom
+        val fromZoom = zoom
+        val fromPanX = panX
+        val fromPanY = panY
         var target = (zoom * deltaFactor).coerceIn(minZoom, maxZoom)
         if (effectiveFillsWidth && target < fullWidthZoom * FULL_WIDTH_SNAP) target = fullWidthZoom
         val cx = freeCenterX
         val cy = freeCenterY
-        val docCx = (cx - panX) / oldZoom
-        val docCy = (cy - panY) / oldZoom
+        val docCx = (cx - panX) / fromZoom
+        val docCy = (cy - panY) / fromZoom
         zoom = target
         panX = cx - docCx * zoom
         panY = cy - docCy * zoom
         clampPan()
         if (spans) keepReading(read)
-        onViewportChanged?.invoke(shownZoom)
-        reportAfterMoving()
-        invalidate()
+        val toZoom = zoom
+        val toPanX = panX
+        val toPanY = panY
+        if (!animate || (abs(toZoom - fromZoom) < 0.0005f && hypot(toPanX - fromPanX, toPanY - fromPanY) < 1f)) {
+            onViewportChanged?.invoke(shownZoom)
+            reportAfterMoving()
+            invalidate()
+            return
+        }
+        startGlide { t ->
+            zoom = fromZoom + (toZoom - fromZoom) * t
+            panX = fromPanX + (toPanX - fromPanX) * t
+            panY = fromPanY + (toPanY - fromPanY) * t
+            if (t >= 1f) reportAfterMoving()
+            invalidate()
+        }
     }
 
     private fun panBounds(): PanBounds {
@@ -1530,7 +1990,7 @@ class StylusCanvasView(context: Context) : View(context) {
             minX = centered
             maxX = centered
         } else {
-            val pad = freeWidth * 0.08f
+            val pad = minOf(freeWidth * 0.08f, scaledW - freeWidth)
             minX = coveredLeft + freeWidth - scaledW - pad
             maxX = coveredLeft + pad
         }
@@ -1553,6 +2013,39 @@ class StylusCanvasView(context: Context) : View(context) {
         val b = panBounds()
         panX = panX.coerceIn(b.minX, b.maxX)
         panY = panY.coerceIn(b.minY, b.maxY)
+    }
+
+    private fun clampPanSoftDuringPinch() {
+        val b = panBounds()
+        val slackX = freeWidth * 0.42f
+        val slackY = freeHeight * 0.35f
+        panX = panX.coerceIn(b.minX - slackX, b.maxX + slackX)
+        panY = panY.coerceIn(b.minY - slackY, b.maxY + slackY)
+    }
+
+    private fun settlePinchBounds() {
+        if (maximizedUnlimitedMode || pages.isEmpty()) return
+        if (effectiveFillsWidth) {
+            settleFullWidth()
+            return
+        }
+        val b = panBounds()
+        val fromX = panX
+        val fromY = panY
+        val toX = panX.coerceIn(b.minX, b.maxX)
+        val toY = panY.coerceIn(b.minY, b.maxY)
+        if (hypot(toX - fromX, toY - fromY) < 1f) {
+            panX = toX
+            panY = toY
+            invalidate()
+            return
+        }
+        startGlide { t ->
+            panX = fromX + (toX - fromX) * t
+            panY = fromY + (toY - fromY) * t
+            updateVisiblePageReport()
+            invalidate()
+        }
     }
 
     private fun toDocX(screenX: Float): Float = (screenX - panX) / zoom
@@ -1660,13 +2153,65 @@ class StylusCanvasView(context: Context) : View(context) {
 
     private fun inStylusGraceWindow(): Boolean = isPenHovering || inStylusLiftGrace()
 
-    /** Whether a touch at ([x], [y]) can come from the hand that holds the pen. With the other hand one reaches further away. */
-    private fun isByWritingHand(x: Float, y: Float): Boolean =
-        inStylusLiftGrace() || isPenHovering && hypot(x - hoverX, y - hoverY) < WRITING_HAND_DP * resources.displayMetrics.density
-
-    private fun inStylusLiftGrace(): Boolean {
+    /** A short guard for the controls that a resting hand may also touch, such as the + below the last page. */
+    private fun inStylusHandGrace(): Boolean {
         val now = SystemClock.uptimeMillis()
         return lastStylusActivityMs > 0L && (now - lastStylusActivityMs) in 0L until STYLUS_GRACE_MS
+    }
+
+    /** Whether a touch at ([x], [y]) can come from the hand that holds the pen. With the other hand one reaches further away. */
+    private fun isByWritingHand(x: Float, y: Float): Boolean =
+        inStylusHandGrace() || isPenHovering && hypot(x - hoverX, y - hoverY) < WRITING_HAND_DP * resources.displayMetrics.density
+
+    /** Mi Canvas keeps fingers out of the page for a moment after the pen: a palm lands in that gap. */
+    private fun inStylusLiftGrace(): Boolean {
+        val now = SystemClock.uptimeMillis()
+        return lastStylusActivityMs > 0L && (now - lastStylusActivityMs) in 0L until STYLUS_PALM_GUARD_MS
+    }
+
+    /**
+     * A hand that rests on the glass before the pen can start a slow one-finger pan by a few pixels.
+     * Once the pen arrives that was clearly not a scroll: put the page back where it was and keep the
+     * rest of this touch sequence away from the viewport. A real swipe travels further than this long
+     * before a pen would join it, so its motion is left alone.
+     *
+     * A resting palm may stay on the glass for an arbitrary time before the pen lands, so elapsed
+     * time is not evidence of a scroll. The small-distance check is what separates the two.
+     */
+    private fun undoRestingFingerPan(): Boolean {
+        if (gestureMode != GestureMode.SINGLE_FINGER_PAN || !singlePanActivated) return false
+        if (singlePanMaxTravel > HAND_REVERT_MAX_DP * resources.displayMetrics.density) return false
+        revertPalmNavigation()
+        return true
+    }
+
+    /**
+     * Puts the viewport back where it was before a contact that turned out to be a resting hand
+     * began moving it. A one-finger pan and a two-finger scroll/pinch keep their own starting
+     * snapshots, so this is safe for either; the rest of the touch sequence stays ignored until
+     * every pointer has lifted (also enforced by [stylusOwnsTouchSequence]).
+     */
+    private fun revertPalmNavigation() {
+        val twoFinger = gestureMode == GestureMode.TWO_FINGER_NAV
+        val moved = if (twoFinger) navMoved || navPinchActivated else singlePanActivated
+        val startX = if (twoFinger) navStartPanX else singlePanStartPanX
+        val startY = if (twoFinger) navStartPanY else singlePanStartPanY
+        val startZoom = if (twoFinger) navStartZoom else singlePanStartZoom
+        releaseVelocityTracker()
+        wasFlingingAtDown = false
+        singlePanPointerId = MotionEvent.INVALID_POINTER_ID
+        singlePanActivated = false
+        resetTwoFingerNav()
+        if (moved) {
+            panX = startX
+            panY = startY
+            zoom = startZoom
+            clampPan()
+            onViewportChanged?.invoke(shownZoom)
+            updateVisiblePageReport()
+        }
+        gestureMode = GestureMode.IGNORED_PALM
+        invalidate()
     }
 
     /**
@@ -1692,9 +2237,12 @@ class StylusCanvasView(context: Context) : View(context) {
         if (isStylusToolType(event.getToolType(0))) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
-                    lastStylusHoverMs = SystemClock.uptimeMillis()
+                    val now = SystemClock.uptimeMillis()
+                    lastStylusHoverMs = now
                     hoverX = event.x
                     hoverY = event.y
+                    // A hand that came down just before the pen hovered in was not scrolling.
+                    undoRestingFingerPan()
                 }
                 MotionEvent.ACTION_HOVER_EXIT -> {
                     lastStylusHoverMs = 0L
@@ -1755,43 +2303,95 @@ class StylusCanvasView(context: Context) : View(context) {
             val selTexts = if (isSelPage && activeGroupId == null && !isMultiSelection) selectedTextIds else emptySet()
             val selShapes = if (isSelPage && activeGroupId == null && !isMultiSelection) selectedShapeIds else emptySet()
             PageRenderer.drawUnlimitedBackground(canvas, visLeft, visTop, visRight, visBottom, template, paperColor)
-            PageRenderer.renderDryLayers(
-                canvas = canvas,
-                pageWidth = visRight,
-                pageHeight = visBottom,
-                template = template,
-                paperColor = paperColor,
-                content = activeContent,
-                liveHighlighterStroke = liveStroke?.takeIf { it.tool == EditorTool.HIGHLIGHTER.name },
-                selectedStrokeIds = selStrokes,
-                selectedShapeId = selShapeSingle,
-                selectedShapeIds = selShapes,
-                drawPaperBoundary = false,
-                drawPaperBackground = false,
-                visibleTop = visTop,
-                visibleBottom = visBottom,
-            )
-            if (liveStroke != null && liveStroke!!.tool != EditorTool.HIGHLIGHTER.name) {
-                if (canvas.isHardwareAccelerated) {
+            val canUseUnlimCache = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                canvas.isHardwareAccelerated &&
+                !hasWorkingErase &&
+                selStrokes.isEmpty() &&
+                selShapes.isEmpty() &&
+                selShapeSingle == null &&
+                (liveStroke == null || liveStroke!!.tool != EditorTool.HIGHLIGHTER.name)
+            if (canUseUnlimCache && pageRenderNodeCache != null) {
+                val slot = pageRenderNodeCache.syncAndDrawDry(
+                    canvas = canvas,
+                    page = page,
+                    pW = 1000f,
+                    pH = 1000f,
+                    template = template,
+                    paperColor = paperColor,
+                    drawBackground = false,
+                    drawBoundary = false,
+                    inkBitmapEnabled = false,
+                )
+                if (liveStroke != null) {
                     drawActiveWetStroke(canvas, liveStroke!!, darkPaper = onBlack)
-                } else {
-                    PageRenderer.drawStroke(canvas, liveStroke!!, selected = false, darkPaper = onBlack, cacheable = false)
                 }
+                if (selTextSingle == null && selTexts.isEmpty()) {
+                    pageRenderNodeCache.syncAndDrawText(context, canvas, slot, page, paperColor, 1000f, 1000f)
+                    PageRenderer.drawTransientOverlays(
+                        context = context,
+                        canvas = canvas,
+                        content = activeContent,
+                        darkPaper = onBlack,
+                        askedTextId = askedTextId,
+                        recognizingBoxes = if (isRecPage) recognizingBoxes else emptyList(),
+                        recognizingPulse = pulsePhase,
+                        lassoPath = lassoPath,
+                    )
+                } else {
+                    PageRenderer.renderTextAndOverlays(
+                        context = context,
+                        canvas = canvas,
+                        content = activeContent,
+                        paperColor = paperColor,
+                        selectedTextId = selTextSingle,
+                        selectedTextIds = selTexts,
+                        recognizingBoxes = if (isRecPage) recognizingBoxes else emptyList(),
+                        recognizingPulse = pulsePhase,
+                        askedTextId = askedTextId,
+                        lassoPath = lassoPath,
+                        visibleTop = visTop,
+                        visibleBottom = visBottom,
+                    )
+                }
+            } else {
+                PageRenderer.renderDryLayers(
+                    canvas = canvas,
+                    pageWidth = visRight,
+                    pageHeight = visBottom,
+                    template = template,
+                    paperColor = paperColor,
+                    content = activeContent,
+                    liveHighlighterStroke = liveStroke?.takeIf { it.tool == EditorTool.HIGHLIGHTER.name },
+                    selectedStrokeIds = selStrokes,
+                    selectedShapeId = selShapeSingle,
+                    selectedShapeIds = selShapes,
+                    drawPaperBoundary = false,
+                    drawPaperBackground = false,
+                    visibleTop = visTop,
+                    visibleBottom = visBottom,
+                )
+                if (liveStroke != null && liveStroke!!.tool != EditorTool.HIGHLIGHTER.name) {
+                    if (canvas.isHardwareAccelerated) {
+                        drawActiveWetStroke(canvas, liveStroke!!, darkPaper = onBlack)
+                    } else {
+                        PageRenderer.drawStroke(canvas, liveStroke!!, selected = false, darkPaper = onBlack, cacheable = false)
+                    }
+                }
+                PageRenderer.renderTextAndOverlays(
+                    context = context,
+                    canvas = canvas,
+                    content = activeContent,
+                    paperColor = paperColor,
+                    selectedTextId = selTextSingle,
+                    selectedTextIds = selTexts,
+                    recognizingBoxes = if (isRecPage) recognizingBoxes else emptyList(),
+                    recognizingPulse = pulsePhase,
+                    askedTextId = askedTextId,
+                    lassoPath = lassoPath,
+                    visibleTop = visTop,
+                    visibleBottom = visBottom,
+                )
             }
-            PageRenderer.renderTextAndOverlays(
-                context = context,
-                canvas = canvas,
-                content = activeContent,
-                paperColor = paperColor,
-                selectedTextId = selTextSingle,
-                selectedTextIds = selTexts,
-                recognizingBoxes = if (isRecPage) recognizingBoxes else emptyList(),
-                recognizingPulse = pulsePhase,
-                askedTextId = askedTextId,
-                lassoPath = lassoPath,
-                visibleTop = visTop,
-                visibleBottom = visBottom,
-            )
             val unionSelBox = if (activeGroupId != null || isMultiSelection) selectionUnionBox(page) else null
             if (unionSelBox != null) {
                 val b = unionSelBox.expand(MANY_PAD)
@@ -1817,8 +2417,8 @@ class StylusCanvasView(context: Context) : View(context) {
             }
             if (!eraserCursorX.isNaN() && !eraserCursorY.isNaN() && activeStylusTool == EditorTool.ERASER) {
                 val erR = maxOf(6f, strokeWidth * 0.85f)
-                reusableEraserFillPaint.color = if (onBlack) 0x26ECEAE4 else 0x221C1C1E
-                reusableEraserRingPaint.color = if (onBlack) 0xCCECEAE4.toInt() else 0xBB1C1C1E.toInt()
+                reusableEraserFillPaint.color = if (onBlack) 0x26F3EAD7 else 0x222B2420
+                reusableEraserRingPaint.color = if (onBlack) 0xCCF3EAD7.toInt() else 0xBB2B2420.toInt()
                 reusableEraserRingPaint.strokeWidth = (2.2f / zoom.coerceIn(0.75f, 1.8f)).coerceIn(1.5f, 3.2f)
                 canvas.drawCircle(eraserCursorX, eraserCursorY, erR, reusableEraserFillPaint)
                 canvas.drawCircle(eraserCursorX, eraserCursorY, erR, reusableEraserRingPaint)
@@ -1845,6 +2445,14 @@ class StylusCanvasView(context: Context) : View(context) {
 
         val visibleTopDoc = (lockedHeaderBottom - panY) / zoom - 120f
         val visibleBottomDoc = (height - panY) / zoom + 120f
+        // 1x is already sharper than the fit-to-page view. When zoomed in, redraw the bitmap at
+        // 1.5x / 2x after the pinch has settled so ink stays crisp without hitching the pinch.
+        val inkBitmapScale = when {
+            zoom <= 1.15f -> 1f
+            zoom <= 1.8f -> 1.5f
+            else -> 2f
+        }
+        val allowInkRescale = gestureMode == GestureMode.NONE && glide == null
 
         for (i in pages.indices) {
             val left = pageLefts[i]
@@ -1927,42 +2535,57 @@ class StylusCanvasView(context: Context) : View(context) {
                 }
                 recordInlineExpandButton(page.id, left, top, pW, pH, lockedHeaderBottom)
             } else {
-                val canUseDryBitmap = canvas.isHardwareAccelerated &&
+                val canUseDryCache = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    canvas.isHardwareAccelerated &&
                     !hasWorkingErase &&
                     selStrokes.isEmpty() &&
                     selShapes.isEmpty() &&
-                    selShapeSingle == null &&
-                    (liveForPage == null || liveForPage.tool != EditorTool.HIGHLIGHTER.name)
-                val dryBmp = if (canUseDryBitmap) {
-                    ensureDryPageBitmap(
+                    selShapeSingle == null
+                if (canUseDryCache && pageRenderNodeCache != null) {
+                    val slot = pageRenderNodeCache.syncAndDrawDry(
+                        canvas = canvas,
                         page = page,
                         pW = pW,
                         pH = pH,
                         template = template,
                         paperColor = paperColor,
+                        drawBackground = true,
                         drawBoundary = !effectiveFillsWidth,
+                        inkBitmapScale = inkBitmapScale,
+                        allowInkRescale = allowInkRescale,
+                        liveHighlighter = liveForPage?.takeIf { it.tool == EditorTool.HIGHLIGHTER.name },
                     )
-                } else null
-                if (dryBmp != null) {
-                    dryDestRect.set(0f, 0f, pW, pH)
-                    canvas.drawBitmap(dryBmp, null, dryDestRect, dryBlitPaint)
-                    if (liveForPage != null) {
+                    if (liveForPage != null && liveForPage.tool != EditorTool.HIGHLIGHTER.name) {
                         drawActiveWetStroke(canvas, liveForPage, darkPaper = onBlack)
                     }
-                    PageRenderer.renderTextAndOverlays(
-                        context = context,
-                        canvas = canvas,
-                        content = activeContent,
-                        paperColor = paperColor,
-                        selectedTextId = selTextSingle,
-                        selectedTextIds = selTexts,
-                        recognizingBoxes = if (isRecPage) recognizingBoxes else emptyList(),
-                        recognizingPulse = pulsePhase,
-                        askedTextId = askedTextId,
-                        lassoPath = if (isLassoPage) lassoPath else null,
-                        visibleTop = visibleTopDoc - top,
-                        visibleBottom = visibleBottomDoc - top,
-                    )
+                    if (selTextSingle == null && selTexts.isEmpty()) {
+                        pageRenderNodeCache.syncAndDrawText(context, canvas, slot, page, paperColor, pW, pH)
+                        PageRenderer.drawTransientOverlays(
+                            context = context,
+                            canvas = canvas,
+                            content = activeContent,
+                            darkPaper = onBlack,
+                            askedTextId = askedTextId,
+                            recognizingBoxes = if (isRecPage) recognizingBoxes else emptyList(),
+                            recognizingPulse = pulsePhase,
+                            lassoPath = if (isLassoPage) lassoPath else null,
+                        )
+                    } else {
+                        PageRenderer.renderTextAndOverlays(
+                            context = context,
+                            canvas = canvas,
+                            content = activeContent,
+                            paperColor = paperColor,
+                            selectedTextId = selTextSingle,
+                            selectedTextIds = selTexts,
+                            recognizingBoxes = if (isRecPage) recognizingBoxes else emptyList(),
+                            recognizingPulse = pulsePhase,
+                            askedTextId = askedTextId,
+                            lassoPath = if (isLassoPage) lassoPath else null,
+                            visibleTop = visibleTopDoc - top,
+                            visibleBottom = visibleBottomDoc - top,
+                        )
+                    }
                 } else {
                     PageRenderer.renderDryLayers(
                         canvas = canvas,
@@ -2059,11 +2682,11 @@ class StylusCanvasView(context: Context) : View(context) {
             if (!eraserCursorX.isNaN() && !eraserCursorY.isNaN() && i == activeGesturePageIdx && activeStylusTool == EditorTool.ERASER) {
                 val erR = maxOf(6f, strokeWidth * 0.85f)
                 val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (onBlack) 0x26ECEAE4 else 0x221C1C1E
+                    color = if (onBlack) 0x26F3EAD7 else 0x222B2420
                     style = Paint.Style.FILL
                 }
                 val ringP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (onBlack) 0xCCECEAE4.toInt() else 0xBB1C1C1E.toInt()
+                    color = if (onBlack) 0xCCF3EAD7.toInt() else 0xBB2B2420.toInt()
                     style = Paint.Style.STROKE
                     strokeWidth = (2.2f / zoom.coerceIn(0.75f, 1.8f)).coerceIn(1.5f, 3.2f)
                 }
@@ -2238,7 +2861,7 @@ class StylusCanvasView(context: Context) : View(context) {
         val radius = r.width() * 0.5f - d
         val isPressed = addPagePress.isNotEmpty() && addPagePressCounts
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.color = 0x261C1C1E
+        paint.color = 0x262B2420
         canvas.drawCircle(r.centerX() + 2f * d, r.centerY() + 3f * d, radius, paint)
         paint.color = when {
             surroundIsLight -> if (isPressed) PAPER_PRESSED else PAPER
@@ -2260,10 +2883,10 @@ class StylusCanvasView(context: Context) : View(context) {
         if (inlineExpandButtons.isEmpty()) return
         val d = resources.displayMetrics.density
         val radius = 19f * d
-        val shadowP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x261C1C1E; style = Paint.Style.FILL }
+        val shadowP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x262B2420; style = Paint.Style.FILL }
         val paperP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = PAPER; style = Paint.Style.FILL }
         val borderP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = INK; style = Paint.Style.STROKE; strokeWidth = 2f * d }
-        val badgeFillP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE4E8EC.toInt(); style = Paint.Style.FILL }
+        val badgeFillP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = PAPER_PRESSED; style = Paint.Style.FILL }
         val badgeStrokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = MARK
             style = Paint.Style.STROKE
@@ -2318,13 +2941,13 @@ class StylusCanvasView(context: Context) : View(context) {
         canvas.rotate(r.angleDeg)
 
         val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x381C1C1E
+            color = 0x382B2420
             style = Paint.Style.FILL
         }
         canvas.drawRoundRect(RectF(-halfL + 4f, -halfT + 6f, halfL + 4f, halfT + 6f), 14f, 14f, shadowPaint)
 
         val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xEBE8E4DA.toInt()
+            color = 0xEBEDE2CA.toInt()
             style = Paint.Style.FILL
         }
         canvas.drawRoundRect(RectF(-halfL, -halfT, halfL, halfT), 14f, 14f, bodyPaint)
@@ -2358,7 +2981,7 @@ class StylusCanvasView(context: Context) : View(context) {
             strokeWidth = 2f
         }
         val minorTick = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xB31C1C1E.toInt()
+            color = 0xB32B2420.toInt()
             strokeWidth = 1.2f
         }
         // Only those near the screen: a ruler can be much longer than that
@@ -2400,7 +3023,7 @@ class StylusCanvasView(context: Context) : View(context) {
 
         // Subtle center guide line
         val centerGuide = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x331C1C1E
+            color = 0x332B2420
             strokeWidth = 1.2f
         }
         val lineFrom = grips.knob(-1f)?.let { it + knobRadius + 6f * dp } ?: grips.from
@@ -2493,10 +3116,28 @@ class StylusCanvasView(context: Context) : View(context) {
         val action = event.actionMasked
         val actionIndex = event.actionIndex
 
+        if (action == MotionEvent.ACTION_DOWN) {
+            stylusOwnsTouchSequence = false
+            boostFrameRate()
+        }
+        var hasStylusPointer = false
         for (i in 0 until event.pointerCount) {
             if (isStylusToolType(event.getToolType(i))) {
+                hasStylusPointer = true
                 lastStylusActivityMs = SystemClock.uptimeMillis()
             }
+        }
+        if (hasStylusPointer) {
+            stylusOwnsTouchSequence = true
+            // A stylus sample is useless after the next vsync. Ask for it to be delivered as soon as
+            // the digitizer has it; drawing still happens once per frame and predicts the short gap
+            // with MotionEventPredictor instead of making the tip wait for the batched sample.
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+                runCatching { requestUnbufferedDispatch(event) }
+            }
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            stylusOwnsTouchSequence = false
         }
 
         if (action == MotionEvent.ACTION_DOWN) {
@@ -2561,10 +3202,6 @@ class StylusCanvasView(context: Context) : View(context) {
             }
             return true
         }
-        // Keep VSYNC-aligned batched delivery (do NOT call requestUnbufferedDispatch on a standard
-        // View using invalidate()/onDraw(), as unbuffered dispatch disables frameTimeNanos resampling
-        // and runs 2-4 redundant move passes per VSYNC). Hardware stylus lookahead is handled cleanly
-        // via transient MotionEventPredictor tip rendering below.
         if (heldTouch.isNotEmpty()) return continueHeldTouch(event)
         if (mayBelongToClosingTap(event)) {
             heldPointerId = event.getPointerId(actionIndex)
@@ -2859,7 +3496,7 @@ class StylusCanvasView(context: Context) : View(context) {
             if (sIdx < 0) {
                 dropWaitingFinger()
                 dropWhatBegan()
-                gestureMode = GestureMode.NONE
+                gestureMode = if (event.pointerCount > 1) GestureMode.IGNORED_PALM else GestureMode.NONE
                 invalidate()
                 return true
             }
@@ -2885,7 +3522,8 @@ class StylusCanvasView(context: Context) : View(context) {
                     lastStylusHoverMs = 0L
                 }
                 activeStylusPointerId = MotionEvent.INVALID_POINTER_ID
-                gestureMode = GestureMode.NONE
+                // Contacts still on the glass came from the writing hand. Ignore them until they all lift.
+                gestureMode = if (event.pointerCount > 1) GestureMode.IGNORED_PALM else GestureMode.NONE
             }
             return true
         }
@@ -2896,6 +3534,8 @@ class StylusCanvasView(context: Context) : View(context) {
         if (action == MotionEvent.ACTION_POINTER_DOWN || penComes) {
             fingerTapCandidate = false
         }
+        // A palm that had barely nudged the page before the pen landed is put back, not treated as a scroll.
+        if (penComes && gestureMode == GestureMode.SINGLE_FINGER_PAN) undoRestingFingerPan()
         // The pen ends a scroll like a lifted finger does. The page comes to rest before the first point, not under the pen.
         if (penComes && (gestureMode == GestureMode.SINGLE_FINGER_PAN || gestureMode == GestureMode.TWO_FINGER_NAV)) {
             singlePanPointerId = MotionEvent.INVALID_POINTER_ID
@@ -2995,6 +3635,10 @@ class StylusCanvasView(context: Context) : View(context) {
                 singlePanLastX = singlePanStartX
                 singlePanLastY = singlePanStartY
                 singlePanActivated = false
+                singlePanStartPanX = panX
+                singlePanStartPanY = panY
+                singlePanStartZoom = zoom
+                singlePanMaxTravel = 0f
                 resetVelocityTracker()
                 recordVelocityEvent(event, 0)
                 gestureMode = GestureMode.SINGLE_FINGER_PAN
@@ -3022,16 +3666,22 @@ class StylusCanvasView(context: Context) : View(context) {
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val idx = event.findPointerIndex(singlePanPointerId)
-                    if (idx < 0 || isMidDragPalm(event, idx)) {
+                    if (idx < 0) {
                         singlePanPointerId = MotionEvent.INVALID_POINTER_ID
                         releaseVelocityTracker()
                         endScroll()
                         gestureMode = GestureMode.IGNORED_PALM
                         return true
                     }
+                    if (isMidDragPalm(event, idx)) {
+                        revertPalmNavigation()
+                        return true
+                    }
                     recordVelocityEvent(event, idx)
                     val cx = event.getX(idx)
                     val cy = event.getY(idx)
+                    val travel = hypot(cx - singlePanStartX, cy - singlePanStartY)
+                    if (travel > singlePanMaxTravel) singlePanMaxTravel = travel
                     if (!singlePanActivated) {
                         if (hypot(cx - singlePanStartX, cy - singlePanStartY) < touchSlop * 0.55f) {
                             return true
@@ -3071,7 +3721,7 @@ class StylusCanvasView(context: Context) : View(context) {
         }
 
         // Clean two-finger scroll/zoom across ALL vertically stacked pages (enabled on lock while 1-finger hand pan stays blocked!)
-        if (action == MotionEvent.ACTION_POINTER_DOWN && gestureMode != GestureMode.TWO_FINGER_NAV) {
+        if (action == MotionEvent.ACTION_POINTER_DOWN && gestureMode != GestureMode.TWO_FINGER_NAV && !stylusOwnsTouchSequence) {
             val pair = findTwoNavFingers(event)
             if (pair != null) {
                 startTwoFingerNav(event, pair.first, pair.second)
@@ -3097,10 +3747,14 @@ class StylusCanvasView(context: Context) : View(context) {
                 MotionEvent.ACTION_MOVE -> {
                     val idxA = event.findPointerIndex(navPointerA)
                     val idxB = event.findPointerIndex(navPointerB)
-                    if (idxA < 0 || idxB < 0 || isMidDragPalm(event, idxA) || isMidDragPalm(event, idxB)) {
+                    if (idxA < 0 || idxB < 0) {
                         releaseVelocityTracker()
                         endScroll()
                         gestureMode = GestureMode.IGNORED_PALM
+                        return true
+                    }
+                    if (isMidDragPalm(event, idxA) || isMidDragPalm(event, idxB)) {
+                        revertPalmNavigation()
                         return true
                     }
                     handleTwoFingerNavMove(event, idxA, idxB)
@@ -3112,7 +3766,7 @@ class StylusCanvasView(context: Context) : View(context) {
                         if (twoFingerUndo && !navMoved && elapsed < 260L && !inStylusLiftGrace()) {
                             onTwoFingerUndo?.invoke()
                         }
-                        val flung = if (navMoved) {
+                        val flung = if (navMoved && !navPinchActivated) {
                             startFlingFromTracker(event.eventTime)
                         } else {
                             releaseVelocityTracker()
@@ -3127,7 +3781,7 @@ class StylusCanvasView(context: Context) : View(context) {
                     if (twoFingerUndo && !navMoved && elapsed < 260L && !inStylusLiftGrace()) {
                         onTwoFingerUndo?.invoke()
                     }
-                    val flung = if (navMoved) {
+                    val flung = if (navMoved && !navPinchActivated) {
                         startFlingFromTracker(event.eventTime)
                     } else {
                         releaseVelocityTracker()
@@ -3303,6 +3957,9 @@ class StylusCanvasView(context: Context) : View(context) {
         navLastDist = navStartDist
         navStartMidX = (x0 + x1) * 0.5f
         navStartMidY = (y0 + y1) * 0.5f
+        navStartPanX = panX
+        navStartPanY = panY
+        navStartZoom = zoom
         navLastMidX = navStartMidX
         navLastMidY = navStartMidY
         navDownTime = event.eventTime
@@ -3323,16 +3980,19 @@ class StylusCanvasView(context: Context) : View(context) {
         recordVelocityPoint(event.eventTime, curMidX, curMidY)
 
         val totalPan = hypot(curMidX - navStartMidX, curMidY - navStartMidY)
-        val distRatioChange = abs(curDist - navStartDist) / navStartDist
+        val distDeltaPx = abs(curDist - navStartDist)
+        val distRatioChange = distDeltaPx / navStartDist
+        val minPinchPx = 5.5f * resources.displayMetrics.density
 
-        val panSlop = touchSlop * if (zoomLocked) 0.75f else 1.4f
+        val panSlop = touchSlop * if (zoomLocked) 0.7f else 0.95f
+        val earlyPinch = distRatioChange > PINCH_DEADZONE_RATIO && distDeltaPx > minPinchPx
         if (!navMoved) {
-            if (totalPan > panSlop || distRatioChange > PINCH_DEADZONE_RATIO) {
+            if (totalPan > panSlop || earlyPinch) {
                 navMoved = true
                 navLastMidX = curMidX
                 navLastMidY = curMidY
                 navLastDist = curDist
-                if (zoomLocked || distRatioChange <= PINCH_DEADZONE_RATIO) return
+                if (zoomLocked || !earlyPinch) return
             } else {
                 return
             }
@@ -3342,16 +4002,21 @@ class StylusCanvasView(context: Context) : View(context) {
         val docFocusY = (navLastMidY - panY) / zoom
 
         val pinchDeadzone = if (fillsWidth) FULL_WIDTH_PINCH_DEADZONE else PINCH_DEADZONE_RATIO
-        if (!zoomLocked && (navPinchActivated || distRatioChange > pinchDeadzone)) {
+        val pinchTriggered = distRatioChange > pinchDeadzone && distDeltaPx > minPinchPx
+        if (!zoomLocked && (navPinchActivated || pinchTriggered)) {
             navPinchActivated = true
-            val stepScale = (curDist / navLastDist).coerceIn(0.88f, 1.14f)
+            val stepScale = (curDist / navLastDist).coerceIn(0.65f, 1.55f)
             zoom = (zoom * stepScale).coerceIn(minZoom, maxZoom)
             onViewportChanged?.invoke(shownZoom)
         }
 
         panX = curMidX - docFocusX * zoom
         panY = curMidY - docFocusY * zoom
-        clampPan()
+        if (navPinchActivated) {
+            clampPanSoftDuringPinch()
+        } else {
+            clampPan()
+        }
         updateVisiblePageReport()
 
         navLastMidX = curMidX
@@ -3369,10 +4034,16 @@ class StylusCanvasView(context: Context) : View(context) {
 
     /** The fingers no longer move the page. One finger may have done so before a second one joined it. */
     private fun endScroll(flung: Boolean = false) {
-        if (!flung && (singlePanActivated || navMoved || wasFlingingAtDown)) settleFullWidth()
+        val wasPinching = navPinchActivated
+        val wasMoved = singlePanActivated || navMoved || wasFlingingAtDown
         wasFlingingAtDown = false
         singlePanActivated = false
         resetTwoFingerNav()
+        if (!flung && wasPinching) {
+            settlePinchBounds()
+        } else if (!flung && wasMoved) {
+            settleFullWidth()
+        }
     }
 
     private fun activePage(): PageData? = pages.getOrNull(activeGesturePageIdx)
@@ -3913,100 +4584,11 @@ class StylusCanvasView(context: Context) : View(context) {
         }
     }
 
-    private fun targetDryScaleForPage(pW: Float, pH: Float): Float {
-        val bucketed = ceil(zoom.coerceIn(1f, 2f) * 4f) / 4f
-        val maxAreaScale = kotlin.math.sqrt(5_200_000f / (pW * pH).coerceAtLeast(1f)).coerceIn(0.75f, 2f)
-        return minOf(bucketed, maxAreaScale)
-    }
-
-    private fun ensureDryPageBitmap(
-        page: PageData,
-        pW: Float,
-        pH: Float,
-        template: PaperTemplate,
-        paperColor: PaperColor,
-        drawBoundary: Boolean,
-    ): Bitmap? {
-        if (pW <= 1f || pH <= 1f) return null
-        val existingSlot = dryPageSlots.firstOrNull { it.pageId == page.id }
-        val slot = existingSlot ?: dryPageSlots.minBy { it.lastUsedTick }
-        slot.lastUsedTick = ++drySlotClock
-        val desiredScale = targetDryScaleForPage(pW, pH)
-        val activelyPinching = gestureMode == GestureMode.TWO_FINGER_NAV && navPinchActivated
-        val contentMatches = slot.pageId == page.id &&
-            slot.strokesRef === page.content.strokes &&
-            slot.shapesRef === page.content.shapes &&
-            slot.imagesRef === page.content.images &&
-            slot.paperColorId == page.paperColor &&
-            slot.paperTemplateId == page.paperTemplate &&
-            slot.pageWidth == pW &&
-            slot.pageHeight == pH &&
-            slot.drawBoundary == drawBoundary &&
-            slot.bitmap != null &&
-            !slot.bitmap!!.isRecycled
-        if (contentMatches && (activelyPinching || abs(slot.renderScale - desiredScale) < 0.24f)) {
-            return slot.bitmap
-        }
-        val bw = (pW * desiredScale).roundToInt().coerceAtLeast(1)
-        val bh = (pH * desiredScale).roundToInt().coerceAtLeast(1)
-        var bmp = slot.bitmap
-        if (bmp == null || bmp.isRecycled || bmp.width != bw || bmp.height != bh) {
-            bmp?.recycle()
-            bmp = runCatching { Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888) }.getOrNull() ?: return null
-            slot.bitmap = bmp
-            slot.bitmapCanvas = Canvas(bmp)
-        }
-        val c = slot.bitmapCanvas ?: Canvas(bmp).also { slot.bitmapCanvas = it }
-        bmp.eraseColor(paperColor.bgArgb.toInt())
-        c.save()
-        c.scale(desiredScale, desiredScale)
-        PageRenderer.renderDryLayers(
-            canvas = c,
-            pageWidth = pW,
-            pageHeight = pH,
-            template = template,
-            paperColor = paperColor,
-            content = page.content,
-            drawPaperBoundary = drawBoundary,
-        )
-        c.restore()
-        slot.pageId = page.id
-        slot.strokesRef = page.content.strokes
-        slot.shapesRef = page.content.shapes
-        slot.imagesRef = page.content.images
-        slot.paperColorId = page.paperColor
-        slot.paperTemplateId = page.paperTemplate
-        slot.pageWidth = pW
-        slot.pageHeight = pH
-        slot.drawBoundary = drawBoundary
-        slot.renderScale = desiredScale
-        return bmp
-    }
-
-    /** Incrementally stamps [finalStroke] onto the cached dry-ink page bitmap in ~0.02ms on ACTION_UP. */
+    /** Incrementally updates the GPU RenderNode tail chunk for [finalStroke] in ~0.04ms on ACTION_UP. */
     private fun appendStrokeToDryCache(oldStrokesRef: List<InkStroke>, updatedPage: PageData, finalStroke: InkStroke) {
-        val slot = dryPageSlots.firstOrNull {
-            it.pageId == updatedPage.id &&
-                it.strokesRef === oldStrokesRef &&
-                it.shapesRef === updatedPage.content.shapes &&
-                it.imagesRef === updatedPage.content.images &&
-                it.paperColorId == updatedPage.paperColor &&
-                it.paperTemplateId == updatedPage.paperTemplate &&
-                it.bitmap != null &&
-                !it.bitmap!!.isRecycled
-        } ?: return
-        val c = slot.bitmapCanvas ?: Canvas(slot.bitmap!!).also { slot.bitmapCanvas = it }
-        c.save()
-        c.scale(slot.renderScale, slot.renderScale)
-        PageRenderer.drawStroke(
-            canvas = c,
-            stroke = finalStroke,
-            selected = false,
-            darkPaper = PaperColor.fromId(updatedPage.paperColor) == PaperColor.BLACK,
-        )
-        c.restore()
-        slot.strokesRef = updatedPage.content.strokes
-        slot.lastUsedTick = ++drySlotClock
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            pageRenderNodeCache?.appendCommittedStroke(oldStrokesRef, updatedPage, finalStroke)
+        }
     }
 
     private fun forgetErasing() {

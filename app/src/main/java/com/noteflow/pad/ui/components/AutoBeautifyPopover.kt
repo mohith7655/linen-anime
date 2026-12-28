@@ -50,9 +50,9 @@ import com.noteflow.pad.engine.ModelStatus
 import com.noteflow.pad.model.BeautifyFont
 import com.noteflow.pad.model.PaperColor
 import com.noteflow.pad.model.TextSizeChoice
-import com.noteflow.pad.ui.theme.LinenBrand
 import com.noteflow.pad.ui.theme.NoteFlowColors
 import com.noteflow.pad.ui.theme.NoteFlowFonts
+import com.noteflow.pad.ui.theme.SuminekoBrand
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -307,9 +307,9 @@ internal fun SizeBar(capHeight: Float, isSet: Boolean, onDrag: (Float) -> Unit, 
             Canvas(Modifier.size(28.dp)) {
                 val ring = 2.dp.toPx()
                 val r = size.minDimension / 2f
-                drawCircle(LinenBrand.Pebble, radius = r - ring / 2f)
+                drawCircle(SuminekoBrand.Biscuit, radius = r - ring / 2f)
                 if (isSet) drawCircle(accent, radius = r * 0.28f)
-                drawCircle(LinenBrand.Sumi, radius = r - ring / 2f, style = Stroke(ring))
+                drawCircle(SuminekoBrand.Ink, radius = r - ring / 2f, style = Stroke(ring))
             }
         },
         track = { state ->

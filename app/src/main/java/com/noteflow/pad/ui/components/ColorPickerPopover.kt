@@ -37,7 +37,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -53,25 +52,22 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
+import com.noteflow.pad.engine.LinenInks
+import com.noteflow.pad.model.PaperColor
+import com.noteflow.pad.ui.theme.NoteFlowColors
 import com.noteflow.pad.ui.theme.NoteFlowFonts
+import com.noteflow.pad.ui.theme.paperSheet
 import kotlin.math.roundToInt
 
-private val PickerBg = Color(0xFF1A1B1E)
-private val PickerBorder = Color(0xFF2D2F36)
-private val SegmentTrackBg = Color(0xFF2B2D32)
-private val SegmentActiveBg = Color(0xFF565860)
-private val LabelLight = Color(0xFFDADCE2)
-private val LabelMuted = Color(0xFF9EA2AA)
-private val CheckerDark = Color(0xFF25272C)
-private val CheckerLight = Color(0xFF34373E)
-
 /**
- * Dark sleek Color & Opacity picker panel opened when tapping an active color circle:
+ * Color & Opacity picker panel opened when tapping an active color circle. It follows the theme, like the bar it hangs from:
  *  - Grid tab: 12x10 Hue + Grayscale swatch matrix
  *  - Sliders tab: Hue, Saturation, and Lightness pill sliders
+ *  - Default tab: the ready-made palettes for the [paper] of the page
  *  - Shared Opacity checkerboard slider, bottom-left Eyedropper, and bottom-right live preview swatch
  */
 @Composable
@@ -83,10 +79,10 @@ fun ColorPickerPopover(
     onOpacityChange: (Float) -> Unit,
     onStrokeWidthChange: (Float) -> Unit = {},
     onPickEyedropper: () -> Unit,
-    onBlackPaper: Boolean = false,
+    paper: PaperColor,
     modifier: Modifier = Modifier,
 ) {
-    var activeTab by remember { mutableStateOf(0) } // 0 = Grid, 1 = Sliders
+    var activeTab by remember { mutableStateOf(0) } // 0 = Grid, 1 = Sliders, 2 = Default
     // Sliders keep their own HSL state so greyscale/white/black do not jump hue unexpectedly.
     var hsl by remember { mutableStateOf(hslOf(colorArgb)) }
     var emitted by remember { mutableLongStateOf(colorArgb) }
@@ -105,47 +101,47 @@ fun ColorPickerPopover(
     }
 
     val currentColor = Color(colorArgb.toInt())
-    val cardShape = RoundedCornerShape(22.dp)
+    val checkerLight = NoteFlowColors.CardBg
+    val checkerDark = NoteFlowColors.Divider
 
     Surface(
         modifier = modifier
             .width(312.dp)
-            .shadow(14.dp, cardShape, ambientColor = Color.Black.copy(alpha = 0.55f), spotColor = Color.Black.copy(alpha = 0.55f))
             .overPage()
-            .clip(cardShape)
-            .border(1.dp, PickerBorder, cardShape),
-        color = PickerBg,
-        shape = cardShape,
+            .paperSheet(22.dp),
+        color = Color.Transparent,
     ) {
         Column(
             modifier = Modifier
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp, vertical = 16.dp),
         ) {
-            // Top Grid / Sliders segmented control
+            // Top Grid / Sliders / Default segmented control
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(38.dp)
                     .clip(RoundedCornerShape(11.dp))
-                    .background(SegmentTrackBg)
+                    .background(NoteFlowColors.CanvasBlack)
                     .padding(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                listOf("Grid", "Sliders").forEachIndexed { idx, label ->
+                listOf("Grid", "Sliders", "Default").forEachIndexed { idx, label ->
                     val selected = activeTab == idx
+                    val tab = RoundedCornerShape(8.5.dp)
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(8.5.dp))
-                            .background(if (selected) SegmentActiveBg else Color.Transparent)
+                            .clip(tab)
+                            .background(if (selected) NoteFlowColors.AccentBlueSoft else Color.Transparent)
+                            .border(1.5.dp, if (selected) NoteFlowColors.AccentBlue else Color.Transparent, tab)
                             .selectable(selected = selected, role = Role.RadioButton) { activeTab = idx },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = label,
-                            color = if (selected) Color.White else LabelMuted,
+                            color = if (selected) NoteFlowColors.TextPrimary else NoteFlowColors.TextSecondary,
                             fontFamily = NoteFlowFonts.Body,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             fontSize = 13.5.sp,
@@ -158,15 +154,17 @@ fun ColorPickerPopover(
             Spacer(Modifier.height(16.dp))
 
             if (activeTab == 0) {
-                DarkPickerLabel("Hue")
+                PickerLabel("Hue")
                 Spacer(Modifier.height(8.dp))
                 HueSwatchGrid(
                     selectedColor = currentColor,
                     onSelect = { onColorChange(it.toArgb().toLong() and 0xFFFFFFFFL) },
                 )
+            } else if (activeTab == 2) {
+                DefaultPalettes(paper, colorArgb, onColorChange)
             } else {
                 val pureHueColor = Color(ColorUtils.HSLToColor(floatArrayOf(hue, 1f, 0.5f)))
-                DarkPickerSlider(
+                PickerSlider(
                     name = "Hue",
                     value = hue / 360f,
                     thumbCenterColor = pureHueColor,
@@ -182,7 +180,7 @@ fun ColorPickerPopover(
                 Spacer(Modifier.height(14.dp))
                 val satStart = Color(ColorUtils.HSLToColor(floatArrayOf(hue, 0f, light.coerceIn(0.22f, 0.82f))))
                 val satEnd = Color(ColorUtils.HSLToColor(floatArrayOf(hue, 1f, 0.5f)))
-                DarkPickerSlider(
+                PickerSlider(
                     name = "Saturation",
                     value = sat,
                     thumbCenterColor = Color(ColorUtils.HSLToColor(floatArrayOf(hue, sat, light.coerceIn(0.25f, 0.78f)))),
@@ -190,7 +188,7 @@ fun ColorPickerPopover(
                     track = sliderTrack(listOf(satStart, satEnd)),
                 )
                 Spacer(Modifier.height(14.dp))
-                DarkPickerSlider(
+                PickerSlider(
                     name = "Lightness",
                     value = light,
                     thumbCenterColor = currentColor,
@@ -206,7 +204,7 @@ fun ColorPickerPopover(
             }
 
             Spacer(Modifier.height(16.dp))
-            DarkPickerSlider(
+            PickerSlider(
                 name = "Opacity",
                 value = opacity,
                 reading = "${(opacity * 100f).roundToInt()}%",
@@ -232,7 +230,7 @@ fun ColorPickerPopover(
                     Icon(
                         LinenIcons.Eyedropper,
                         contentDescription = "Eyedropper",
-                        tint = Color(0xFFE8EAEE),
+                        tint = NoteFlowColors.TextPrimary,
                         modifier = Modifier.size(23.dp),
                     )
                 }
@@ -241,7 +239,7 @@ fun ColorPickerPopover(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(previewShape)
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), previewShape),
+                        .border(1.dp, NoteFlowColors.CardBorder, previewShape),
                 ) {
                     Canvas(Modifier.fillMaxSize()) {
                         if (opacity < 0.995f) {
@@ -249,7 +247,7 @@ fun ColorPickerPopover(
                             for (row in 0..6) {
                                 for (col in 0..6) {
                                     drawRect(
-                                        color = if ((row + col) % 2 == 0) CheckerLight else CheckerDark,
+                                        color = if ((row + col) % 2 == 0) checkerLight else checkerDark,
                                         topLeft = Offset(col * tile, row * tile),
                                         size = Size(tile + 0.5f, tile + 0.5f),
                                     )
@@ -265,11 +263,11 @@ fun ColorPickerPopover(
 }
 
 @Composable
-private fun DarkPickerLabel(name: String, reading: String? = null) {
+private fun PickerLabel(name: String, reading: String? = null) {
     if (reading == null) {
         Text(
             text = name,
-            color = LabelLight,
+            color = NoteFlowColors.TextPrimary,
             fontFamily = NoteFlowFonts.Body,
             fontWeight = FontWeight.Normal,
             fontSize = 13.5.sp,
@@ -283,7 +281,7 @@ private fun DarkPickerLabel(name: String, reading: String? = null) {
         ) {
             Text(
                 text = name,
-                color = LabelLight,
+                color = NoteFlowColors.TextPrimary,
                 fontFamily = NoteFlowFonts.Body,
                 fontWeight = FontWeight.Normal,
                 fontSize = 13.5.sp,
@@ -291,7 +289,7 @@ private fun DarkPickerLabel(name: String, reading: String? = null) {
             )
             Text(
                 text = reading,
-                color = Color(0xFFE8EAEE),
+                color = NoteFlowColors.TextPrimary,
                 fontFamily = NoteFlowFonts.Body,
                 fontWeight = FontWeight.Medium,
                 fontSize = 13.5.sp,
@@ -302,7 +300,7 @@ private fun DarkPickerLabel(name: String, reading: String? = null) {
 }
 
 @Composable
-private fun DarkPickerSlider(
+private fun PickerSlider(
     name: String,
     value: Float,
     onValueChange: (Float) -> Unit,
@@ -312,9 +310,11 @@ private fun DarkPickerSlider(
     seeThrough: Boolean = false,
 ) {
     val at = value.coerceIn(0f, 1f)
+    val checkerLight = NoteFlowColors.CardBg
+    val checkerDark = NoteFlowColors.Divider
     val changed by rememberUpdatedState(onValueChange)
     Column {
-        DarkPickerLabel(name, reading)
+        PickerLabel(name, reading)
         Spacer(Modifier.height(8.dp))
         Canvas(
             modifier = Modifier
@@ -346,7 +346,7 @@ private fun DarkPickerSlider(
                 for (row in 0 until 4) {
                     for (col in 0..(size.width / tile).toInt()) {
                         drawRect(
-                            color = if ((row + col) % 2 == 0) CheckerLight else CheckerDark,
+                            color = if ((row + col) % 2 == 0) checkerLight else checkerDark,
                             topLeft = Offset(col * tile, row * tile),
                             size = Size(tile + 0.5f, tile + 0.5f),
                         )
@@ -361,6 +361,81 @@ private fun DarkPickerSlider(
             drawCircle(Color.White, radius = thumbR, center = thumb)
             val dotColor = if (thumbCenterColor.luminance() > 0.88f) Color(0xFFD4D6DC) else thumbCenterColor
             drawCircle(dotColor, radius = thumbR * 0.34f, center = thumb)
+        }
+    }
+}
+
+/** All palettes for [paper], each on a piece of that paper, so that an ink looks here as it will on the page. */
+@Composable
+private fun DefaultPalettes(paper: PaperColor, colorArgb: Long, onSelect: (Long) -> Unit) {
+    val onPaper = Color(paper.defaultInkArgb)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            LinenInks.quick.forEach { role ->
+                Text(
+                    text = role.label,
+                    color = NoteFlowColors.TextSecondary,
+                    fontFamily = NoteFlowFonts.Body,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                )
+            }
+        }
+        LinenInks.palettesFor(paper).forEach { palette ->
+            val card = RoundedCornerShape(12.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(card)
+                    .background(Color(paper.bgArgb))
+                    .border(1.dp, NoteFlowColors.Divider, card)
+                    .padding(start = 6.dp, end = 6.dp, top = 7.dp, bottom = 3.dp),
+            ) {
+                Text(
+                    text = palette.name,
+                    color = onPaper,
+                    fontFamily = NoteFlowFonts.Body,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    lineHeight = 15.sp,
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                )
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    palette.inks.forEach { ink ->
+                        val selected = ink.argb == colorArgb
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .selectable(selected = selected, role = Role.RadioButton) { onSelect(ink.argb) }
+                                .padding(vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .border(2.dp, if (selected) onPaper else Color.Transparent, CircleShape)
+                                    .padding(4.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(ink.argb)),
+                            )
+                            Text(
+                                text = ink.label,
+                                color = onPaper,
+                                fontFamily = NoteFlowFonts.Body,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 10.5.sp,
+                                lineHeight = 13.sp,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

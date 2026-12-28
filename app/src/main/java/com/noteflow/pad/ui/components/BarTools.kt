@@ -6,6 +6,8 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -18,10 +20,13 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import com.noteflow.pad.model.EditorTool
 import com.noteflow.pad.model.EraserMode
+import com.noteflow.pad.ui.theme.SuminekoBrand
 
 /**
  * The tools of the bar across the top: dark and lifelike, unlike the figures on the tool ring. A tool stands on the lower edge
  * of the bar. All of it is measured in dp from its tip: x to both sides of its middle, y downwards.
+ *
+ * The bodies are written down in greys. A tone makes warm ink of them, one for the light bar and one for the dark bar.
  */
 internal object BarTools {
     /** How much of a tool is in sight while it rests, and while it is in use. */
@@ -38,6 +43,23 @@ internal object BarTools {
 /** No tool ends within the bar, not even while it springs up. */
 private const val END = 68f
 
+/** Greys become warm ink. The [lift], out of 255, makes them lighter. */
+private fun warm(red: Float, green: Float, blue: Float, lift: Float): ColorFilter = ColorFilter.colorMatrix(
+    ColorMatrix(
+        floatArrayOf(
+            red, 0f, 0f, 0f, lift,
+            0f, green, 0f, 0f, lift * 0.88f,
+            0f, 0f, blue, 0f, lift * 0.76f,
+            0f, 0f, 0f, 1f, 0f,
+        ),
+    ),
+)
+
+private val OnLightBar = warm(1.08f, 0.95f, 0.86f, lift = 0f)
+
+/** The bar is nearly as dark as the tools are, so they are lighter there. */
+private val OnDarkBar = warm(1.04f, 0.94f, 0.84f, lift = 30f)
+
 private fun shape(build: Path.() -> Unit) = Path().apply(build)
 
 /** Shades from the left edge of a part to its right edge. */
@@ -51,16 +73,19 @@ private fun barrel(half: Float): Brush = shades(
 )
 
 /** A part with round upper corners that goes on below the bar. */
-private fun DrawScope.shaft(half: Float, top: Float, corner: Float, fill: Brush) =
-    drawRoundRect(fill, Offset(-half, top), Size(half * 2f, END + 10f - top), CornerRadius(corner))
+private fun DrawScope.shaft(half: Float, top: Float, corner: Float, fill: Brush, tone: ColorFilter) =
+    drawRoundRect(fill, Offset(-half, top), Size(half * 2f, END + 10f - top), CornerRadius(corner), colorFilter = tone)
 
-private fun DrawScope.ring(half: Float, top: Float, height: Float, corner: Float, fill: Brush) =
-    drawRoundRect(fill, Offset(-half, top), Size(half * 2f, height), CornerRadius(corner))
+private fun DrawScope.ring(half: Float, top: Float, height: Float, corner: Float, fill: Brush, tone: ColorFilter) =
+    drawRoundRect(fill, Offset(-half, top), Size(half * 2f, height), CornerRadius(corner), colorFilter = tone)
 
 private fun DrawScope.edgeOfLight(half: Float, y: Float, alpha: Float = 0.2f) =
     drawLine(Color.White.copy(alpha = alpha), Offset(-half, y), Offset(half, y), strokeWidth = 0.4f, cap = StrokeCap.Round)
 
-/** This ink as it can still be seen on the dark bar: black becomes a grey. */
+/** A tip shows the ink as it is. On the light bar a light ink is only seen by its [edge]. */
+private fun DrawScope.edgeOfTip(tip: Path, edge: Color) = drawPath(tip, edge, style = Stroke(0.55f, join = StrokeJoin.Round))
+
+/** This ink as it can still be seen on the dark bar and on a dark barrel: black becomes a grey. */
 private fun Color.seenOnBar(least: Float): Color {
     var seen = copy(alpha = 1f)
     repeat(16) { if (seen.luminance() < least) seen = lerp(seen, Color.White, 0.1f) }
@@ -94,11 +119,11 @@ private val PenJoint = shape {
 }
 private val PenBarrel = barrel(4.9f)
 
-private fun DrawScope.ballpoint() {
-    drawRect(PenBarrel, Offset(-4.9f, 31f), Size(9.8f, END - 31f))
-    drawPath(PenFront, PenFrontFill)
-    drawPath(PenJoint, Color(0xFF6A6A6A), style = Stroke(0.45f))
-    drawPath(PenNib, PenNibFill)
+private fun DrawScope.ballpoint(tone: ColorFilter) {
+    drawRect(PenBarrel, Offset(-4.9f, 31f), Size(9.8f, END - 31f), colorFilter = tone)
+    drawPath(PenFront, PenFrontFill, colorFilter = tone)
+    drawPath(PenJoint, Color(0xFF6A6A6A), style = Stroke(0.45f), colorFilter = tone)
+    drawPath(PenNib, PenNibFill, colorFilter = tone)
 }
 
 // Pencil
@@ -138,8 +163,8 @@ private val PencilPaintFill = shades(
     0f to 0xFF2F2F2F, 0.23f to 0xFF353535, 0.28f to 0xFF3E3E3E, 0.72f to 0xFF3A3A3A, 0.78f to 0xFF313131, 1f to 0xFF2B2B2B,
 )
 
-private fun DrawScope.pencil(lead: Color) {
-    drawPath(PencilWood, PencilWoodFill)
+private fun DrawScope.pencil(lead: Color, edge: Color, tone: ColorFilter) {
+    drawPath(PencilWood, PencilWoodFill, colorFilter = tone)
     val facet = Color(0x40303030)
     drawLine(facet, Offset(-0.85f, 9.6f), Offset(-2.7f, 25f), strokeWidth = 0.35f)
     drawLine(facet, Offset(0.85f, 9.6f), Offset(2.7f, 25f), strokeWidth = 0.35f)
@@ -147,7 +172,8 @@ private fun DrawScope.pencil(lead: Color) {
         PencilLead,
         Brush.horizontalGradient(0f to lerp(lead, Color.Black, 0.08f), 0.4f to lead, 1f to lerp(lead, Color.Black, 0.16f), startX = -2.2f, endX = 2.2f),
     )
-    drawPath(PencilPaint, PencilPaintFill)
+    edgeOfTip(PencilLead, edge)
+    drawPath(PencilPaint, PencilPaintFill, colorFilter = tone)
 }
 
 // Fountain pen
@@ -171,13 +197,13 @@ private val FountainNibFill = shades(
 private val FountainCollar = shades(3.2f, 0f to 0xFF606060, 0.12f to 0xFF727272, 0.45f to 0xFF6A6A6A, 0.7f to 0xFF4B4B4B, 1f to 0xFF3C3C3C)
 private val FountainBarrel = barrel(5f)
 
-private fun DrawScope.fountain() {
-    drawPath(FountainNib, FountainNibFill)
-    drawLine(Color(0xFF454545), Offset(0f, 2.2f), Offset(0f, 14.4f), strokeWidth = 0.35f)
-    drawLine(Color(0xFF191919), Offset(0f, 14.7f), Offset(0f, 21.6f), strokeWidth = 1f, cap = StrokeCap.Round)
-    ring(3.2f, top = 27.7f, height = 4.6f, corner = 0.9f, FountainCollar)
+private fun DrawScope.fountain(tone: ColorFilter) {
+    drawPath(FountainNib, FountainNibFill, colorFilter = tone)
+    drawLine(Color(0xFF454545), Offset(0f, 2.2f), Offset(0f, 14.4f), strokeWidth = 0.35f, colorFilter = tone)
+    drawLine(Color(0xFF191919), Offset(0f, 14.7f), Offset(0f, 21.6f), strokeWidth = 1f, cap = StrokeCap.Round, colorFilter = tone)
+    ring(3.2f, top = 27.7f, height = 4.6f, corner = 0.9f, FountainCollar, tone)
     edgeOfLight(2.6f, 28f)
-    shaft(5f, top = 30.9f, corner = 1.8f, FountainBarrel)
+    shaft(5f, top = 30.9f, corner = 1.8f, FountainBarrel, tone)
     edgeOfLight(3.7f, 31.2f, alpha = 0.16f)
 }
 
@@ -210,16 +236,17 @@ private val MarkerBarrel = shades(
     0f to 0xFF242424, 0.08f to 0xFF2F2F2F, 0.28f to 0xFF404040, 0.6f to 0xFF303030, 0.76f to 0xFF2B2B2B, 0.9f to 0xFF313131, 1f to 0xFF232323,
 )
 
-private fun DrawScope.highlighter(felt: Color) {
+private fun DrawScope.highlighter(felt: Color, edge: Color, tone: ColorFilter) {
     drawPath(
         MarkerTip,
         Brush.horizontalGradient(0f to lerp(felt, Color.White, 0.08f), 1f to lerp(felt, Color.Black, 0.08f), startX = -4.95f, endX = 5.35f),
     )
     drawPath(MarkerTip, Color.White.copy(alpha = 0.16f), style = Stroke(0.55f, join = StrokeJoin.Round))
-    drawPath(MarkerNeck, MarkerNeckFill)
-    ring(10.85f, top = 28.2f, height = 4.4f, corner = 1.2f, MarkerCollar)
+    edgeOfTip(MarkerTip, edge)
+    drawPath(MarkerNeck, MarkerNeckFill, colorFilter = tone)
+    ring(10.85f, top = 28.2f, height = 4.4f, corner = 1.2f, MarkerCollar, tone)
     edgeOfLight(9.7f, 28.5f, alpha = 0.14f)
-    shaft(11.25f, top = 31f, corner = 1.6f, MarkerBarrel)
+    shaft(11.25f, top = 31f, corner = 1.6f, MarkerBarrel, tone)
 }
 
 // Brush
@@ -232,7 +259,7 @@ private val BrushHair = shape {
     cubicTo(-3.35f, 12.5f, -0.9f, 3.2f, 0f, -0.2f)
     close()
 }
-private val HairRoots = Color(0xFF4A4748)
+private val HairRoots = Color(0xFF54463D)
 private val HairSides = Brush.horizontalGradient(
     0f to Color(0x4D000000), 0.3f to Color(0x0D000000), 0.5f to Color.Transparent, 0.75f to Color(0x14000000), 1f to Color(0x57000000),
     startX = -3.4f, endX = 3.4f,
@@ -240,7 +267,7 @@ private val HairSides = Brush.horizontalGradient(
 private val BrushCollar = shades(3.85f, 0f to 0xFF5A5A5A, 0.12f to 0xFF707070, 0.45f to 0xFF6C6C6C, 0.68f to 0xFF505050, 0.86f to 0xFF3F3F3F, 1f to 0xFF404040)
 private val BrushHandle = barrel(5.05f)
 
-private fun DrawScope.brush(hair: Color) {
+private fun DrawScope.brush(hair: Color, edge: Color, tone: ColorFilter) {
     fun faded(by: Float) = lerp(hair, HairRoots, by)
     drawPath(
         BrushHair,
@@ -255,9 +282,10 @@ private fun DrawScope.brush(hair: Color) {
         }
     }
     drawPath(BrushHair, HairSides)
-    ring(3.85f, top = 28.4f, height = 5.4f, corner = 0.9f, BrushCollar)
+    edgeOfTip(BrushHair, edge)
+    ring(3.85f, top = 28.4f, height = 5.4f, corner = 0.9f, BrushCollar, tone)
     edgeOfLight(3.2f, 28.7f)
-    shaft(5.05f, top = 32.1f, corner = 2f, BrushHandle)
+    shaft(5.05f, top = 32.1f, corner = 2f, BrushHandle, tone)
     edgeOfLight(3.6f, 32.4f, alpha = 0.14f)
 }
 
@@ -329,14 +357,14 @@ private val LassoStripes = shape {
     }
 }
 
-private fun DrawScope.lasso() {
-    drawPath(LassoBody, LassoBodyFill)
-    drawPath(LassoCone, LassoConeFill)
-    drawPath(LassoNib, LassoNibFill)
-    drawLine(Color(0xFF6C6C6C), Offset(-1.35f, 5f), Offset(1.35f, 5f), strokeWidth = 0.4f)
-    drawPath(LassoRing, LassoRingFill, style = Stroke(1f))
-    clipPath(LassoFrame) { drawPath(LassoStripes, Color(0xFF585858)) }
-    drawPath(LassoFrame, Color(0xFF7F7F7F), style = LassoDashes)
+private fun DrawScope.lasso(tone: ColorFilter) {
+    drawPath(LassoBody, LassoBodyFill, colorFilter = tone)
+    drawPath(LassoCone, LassoConeFill, colorFilter = tone)
+    drawPath(LassoNib, LassoNibFill, colorFilter = tone)
+    drawLine(Color(0xFF6C6C6C), Offset(-1.35f, 5f), Offset(1.35f, 5f), strokeWidth = 0.4f, colorFilter = tone)
+    drawPath(LassoRing, LassoRingFill, style = Stroke(1f), colorFilter = tone)
+    clipPath(LassoFrame) { drawPath(LassoStripes, Color(0xFF585858), colorFilter = tone) }
+    drawPath(LassoFrame, Color(0xFF7F7F7F), style = LassoDashes, colorFilter = tone)
 }
 
 // Eraser
@@ -359,13 +387,13 @@ private val EraserWave = shape {
 private val MarkAtRest = Color(0xFF7C7C7C)
 
 /** The two signs stand for its two ways: dots for single pixels, a line for whole strokes. In use, the chosen one is lit. */
-private fun DrawScope.eraser(mode: EraserMode?) {
-    drawPath(EraserBody, EraserFill)
+private fun DrawScope.eraser(mode: EraserMode?, tone: ColorFilter) {
+    drawPath(EraserBody, EraserFill, colorFilter = tone)
     drawPath(EraserBody, EraserSides)
     drawPath(EraserBody, Color(0x1FFFFFFF), style = Stroke(0.4f))
     val pixels = if (mode == EraserMode.PIXEL) Color.White else MarkAtRest
     for (i in 0..3) drawRect(pixels, Offset(-3.9f + i * 1.95f, if (i % 2 == 0) 18.25f else 16.3f), Size(1.95f, 1.95f))
-    drawLine(Color(0xFF666666), Offset(-3.9f, 24f), Offset(3.9f, 24f), strokeWidth = 0.4f)
+    drawLine(Color(0xFF666666), Offset(-3.9f, 24f), Offset(3.9f, 24f), strokeWidth = 0.4f, colorFilter = tone)
     drawPath(EraserWave, if (mode == EraserMode.STROKE) Color.White else MarkAtRest, style = Stroke(0.85f, cap = StrokeCap.Round))
 }
 
@@ -374,9 +402,9 @@ private val RulerPlate = shape {
     addRoundRect(RoundRect(-11.5f, 0f, 11.5f, END, topLeftCornerRadius = CornerRadius(0.9f), topRightCornerRadius = CornerRadius(0.9f)))
 }
 
-private fun DrawScope.ruler() {
+private fun DrawScope.ruler(tone: ColorFilter) {
     clipPath(RulerPlate) {
-        fun band(from: Float, to: Float, argb: Long) = drawRect(Color(argb), Offset(from, 0f), Size(to - from, END))
+        fun band(from: Float, to: Float, argb: Long) = drawRect(Color(argb), Offset(from, 0f), Size(to - from, END), colorFilter = tone)
         band(-11.5f, -5.75f, 0xFF3B3B3B)
         band(-5.75f, 0.1f, 0xFF4B4B4B)
         band(0.1f, 5.8f, 0xFF464646)
@@ -387,34 +415,36 @@ private fun DrawScope.ruler() {
             val long = i % 5 == 0
             val color = if (long) Color(0xFF919191) else Color(0xFF6E6E6E)
             val reach = if (long) 3.4f else 1.6f
-            drawLine(color, Offset(-11.5f, y), Offset(-11.5f + reach, y), strokeWidth = 0.45f)
-            drawLine(color, Offset(11.5f, y), Offset(11.5f - reach, y), strokeWidth = 0.45f)
+            drawLine(color, Offset(-11.5f, y), Offset(-11.5f + reach, y), strokeWidth = 0.45f, colorFilter = tone)
+            drawLine(color, Offset(11.5f, y), Offset(11.5f - reach, y), strokeWidth = 0.45f, colorFilter = tone)
         }
     }
 }
 
-/** The looks of a tool at rest. In use it shows the ink instead. */
-private val RestingLead = Color.White
-private val RestingFelt = Color(0xFF8F8F8F)
-private val RestingHair = Color(0xFFEE9FC2)
+/** The felt of the highlighter at rest. In use it shows the ink instead, as the lead of the pencil and the hair of the brush do. */
+private val RestingFelt = SuminekoBrand.Oat
 
 /**
  * Draws [tool]. [inUse] goes from 0 at rest to 1 while it is in use: then its tip and a line on its barrel have the color of
- * the [ink], and the eraser shows its [eraserMode].
+ * the [ink], and the eraser shows its [eraserMode]. [onDark] tells the bar of the dark theme from the light one.
  */
-internal fun DrawScope.drawBarTool(tool: EditorTool, ink: Color, inUse: Float, eraserMode: EraserMode? = null) {
+internal fun DrawScope.drawBarTool(tool: EditorTool, ink: Color, inUse: Float, onDark: Boolean, eraserMode: EraserMode? = null) {
     val used = inUse.coerceIn(0f, 1f)
-    val shown = ink.seenOnBar(0.09f)
+    val tone = if (onDark) OnDarkBar else OnLightBar
+    val shown = if (onDark) ink.seenOnBar(0.12f) else ink.copy(alpha = 1f)
+    val edge = if (onDark) Color.Transparent else SuminekoBrand.Ink.copy(alpha = 0.6f)
+    val restingLead = if (onDark) SuminekoBrand.Foam else SuminekoBrand.Ink
+    val restingHair = if (onDark) SuminekoBrand.Caramel else SuminekoBrand.Cocoa
     when (tool) {
-        EditorTool.BALLPOINT, EditorTool.FINELINER -> ballpoint()
-        EditorTool.PENCIL -> pencil(lerp(RestingLead, shown, used))
-        EditorTool.FOUNTAIN -> fountain()
-        EditorTool.HIGHLIGHTER -> highlighter(lerp(RestingFelt, lerp(Color(0xFF1C1C1C), shown, 0.85f), used))
-        EditorTool.BRUSH -> brush(lerp(RestingHair, shown, used))
+        EditorTool.BALLPOINT, EditorTool.FINELINER -> ballpoint(tone)
+        EditorTool.PENCIL -> pencil(lerp(restingLead, shown, used), edge, tone)
+        EditorTool.FOUNTAIN -> fountain(tone)
+        EditorTool.HIGHLIGHTER -> highlighter(lerp(RestingFelt, lerp(SuminekoBrand.Ink, shown, 0.85f), used), edge, tone)
+        EditorTool.BRUSH -> brush(lerp(restingHair, shown, used), edge, tone)
         EditorTool.AI_PEN, EditorTool.RAINBOW -> rainbowPen()
-        EditorTool.LASSO -> lasso()
-        EditorTool.ERASER -> eraser(eraserMode.takeIf { used > 0.5f })
-        EditorTool.RULER -> ruler()
+        EditorTool.LASSO -> lasso(tone)
+        EditorTool.ERASER -> eraser(eraserMode.takeIf { used > 0.5f }, tone)
+        EditorTool.RULER -> ruler(tone)
         EditorTool.TEXT, EditorTool.EYEDROPPER -> Unit
     }
     if (used <= 0f) return
@@ -424,23 +454,19 @@ internal fun DrawScope.drawBarTool(tool: EditorTool, ink: Color, inUse: Float, e
     drawLine(line.copy(alpha = used), Offset(0f, 40.4f), Offset(0f, 52.9f), strokeWidth = 1.3f, cap = StrokeCap.Round)
 }
 
-/** What surrounds the color in use, from the right side around clockwise. At the bottom the last color meets the first one. */
-private val RainbowRing = arrayOf(
-    0f to Color(0xFF8CCCFF), 0.083f to Color(0xFF7E99FF), 0.125f to Color(0xFF9C91F9), 0.167f to Color(0xFFC189F2), 0.208f to Color(0xFFDC7FE9),
-    0.249f to Color(0xFFFC76E2), 0.251f to Color(0xFFFF7D62), 0.333f to Color(0xFFFF905F), 0.417f to Color(0xFFFEBA55), 0.5f to Color(0xFFFFD565),
-    0.583f to Color(0xFFFEF175), 0.667f to Color(0xFFDAF98F), 0.75f to Color(0xFFB2FFA9), 0.833f to Color(0xFFA6FFD1), 0.917f to Color(0xFF98FFF9),
-    1f to Color(0xFF8CCCFF),
-)
-
-/** One of the three colors, [radius] wide. A rainbow goes around the one in use. */
-internal fun DrawScope.drawBarColor(center: Offset, radius: Float, color: Color, inUse: Float) {
+/** One of the three colors, [radius] wide. A [ring] goes around the one in use, with a little of the bar in between. */
+internal fun DrawScope.drawBarColor(center: Offset, radius: Float, color: Color, inUse: Float, ring: Color, onDark: Boolean) {
     val dp = radius / 9.9f
     if (inUse > 0f) {
-        val width = 2.55f * dp * inUse
-        drawCircle(Brush.sweepGradient(*RainbowRing, center = center), radius = radius + width / 2f, center = center, style = Stroke(width + 0.4f * dp))
+        val width = 2.2f * dp * inUse
+        drawCircle(ring, radius = radius + 1.8f * dp + width / 2f, center = center, style = Stroke(width))
     }
     drawCircle(color, radius = radius, center = center)
-    // A dark ink would be lost on the bar without an edge.
-    val edge = if (color.luminance() < 0.05f) 0.42f else 0.14f
-    drawCircle(Color.White.copy(alpha = edge), radius = radius - 0.4f * dp, center = center, style = Stroke(0.8f * dp))
+    // An ink like the bar would be lost on it without an edge: a light one on the light bar, a dark one on the dark bar.
+    val edge = when {
+        !onDark -> SuminekoBrand.Ink
+        color.luminance() < 0.08f -> SuminekoBrand.Foam.copy(alpha = 0.5f)
+        else -> SuminekoBrand.Foam.copy(alpha = 0.16f)
+    }
+    drawCircle(edge, radius = radius - 0.5f * dp, center = center, style = Stroke(1f * dp))
 }

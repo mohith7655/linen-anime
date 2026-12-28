@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- What shows until the first screen is drawn. The colors of the screens are in ui/theme/Color.kt -->
-    <color name="linen_splash_bg">#FFF5F4F0</color>
-    <color name="linen_status_bar">#FFECEAE4</color>
-    <color name="linen_nav_bar">#FFECEAE4</color>
+    <!-- What shows until the first screen is drawn. The colors of the screens are in ui/theme/SuminekoColors.kt -->
+    <color name="linen_splash_bg">#FFF6EFDF</color>
+    <color name="linen_status_bar">#FFEDE2CA</color>
+    <color name="linen_nav_bar">#FFEDE2CA</color>
 </resources>

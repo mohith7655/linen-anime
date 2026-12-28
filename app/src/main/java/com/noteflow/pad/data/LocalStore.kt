@@ -38,6 +38,42 @@ class LocalStore(context: Context) {
     // while every read (loadPages / loadNotes / getNote / pageVersions) sees the latest state immediately.
     private val stagedPages = LinkedHashMap<Pair<String, String>, PageData>()
     private val stagedNotes = LinkedHashMap<String, NoteMeta>()
+    // Pure-Kotlin LRU cache (JVM unit-test safe) so opening a recent note hits RAM in <0.01ms without disk I/O or lock stalls.
+    private val recentPagesCache = LinkedHashMap<String, List<PageData>>(32, 0.75f, true)
+    private val noteCacheGen = HashMap<String, Long>()
+    private val maxCachedNotes = 24
+
+    private fun putPagesCacheLocked(noteId: String, pages: List<PageData>) {
+        recentPagesCache[noteId] = pages
+        val iter = recentPagesCache.entries.iterator()
+        while (recentPagesCache.size > maxCachedNotes && iter.hasNext()) {
+            iter.next()
+            iter.remove()
+        }
+    }
+
+    private fun invalidatePagesCacheLocked(noteId: String) {
+        recentPagesCache.remove(noteId)
+        noteCacheGen[noteId] = (noteCacheGen[noteId] ?: 0L) + 1L
+    }
+
+    private fun updateCachedPageLocked(noteId: String, page: PageData) {
+        noteCacheGen[noteId] = (noteCacheGen[noteId] ?: 0L) + 1L
+        val existing = recentPagesCache[noteId] ?: return
+        val updated = ArrayList<PageData>(existing.size + 1)
+        var replaced = false
+        for (p in existing) {
+            if (p.id == page.id) {
+                updated.add(page)
+                replaced = true
+            } else {
+                updated.add(p)
+            }
+        }
+        if (!replaced) updated.add(page)
+        updated.sortBy { it.index }
+        putPagesCacheLocked(noteId, updated)
+    }
 
     fun loadPrefs(): UserPrefs = synchronized(lock) {
         if (!prefsFile.exists()) return UserPrefs()
@@ -138,6 +174,7 @@ class LocalStore(context: Context) {
     fun stagePageAndNote(noteId: String, page: PageData, note: NoteMeta) = synchronized(lock) {
         stagedPages[noteId to page.id] = page
         stagedNotes[note.id] = note
+        updateCachedPageLocked(noteId, page)
     }
 
     /** Writes all staged pages and note metadata to disk safely off the UI hot path. */
@@ -179,31 +216,132 @@ class LocalStore(context: Context) {
 
     private fun notePagesDir(noteId: String): File = File(pagesDir, noteId).apply { mkdirs() }
 
-    fun loadPages(noteId: String, fallbackTemplate: String = PaperTemplate.GRID.id, fallbackColor: String = PaperColor.BLACK.id): List<PageData> = synchronized(lock) {
-        val dir = File(pagesDir, noteId)
-        val byId = LinkedHashMap<String, PageData>()
-        if (dir.exists()) {
-            dir.listFiles { f -> f.extension == "json" }.orEmpty().forEach { file ->
-                runCatching { gson.fromJson(file.readText(), PageData::class.java) }.getOrNull()?.let { pg ->
-                    byId[pg.id] = pg
+    private fun readPagesFromFiles(files: Array<out File>): LinkedHashMap<String, PageData> {
+        val byId = LinkedHashMap<String, PageData>(files.size.coerceAtLeast(1))
+        for (file in files) {
+            runCatching { gson.fromJson(file.readText(), PageData::class.java) }.getOrNull()?.let { pg ->
+                byId[pg.id] = pg
+            }
+        }
+        return byId
+    }
+
+    fun loadPages(noteId: String, fallbackTemplate: String = PaperTemplate.GRID.id, fallbackColor: String = PaperColor.BLACK.id): List<PageData> {
+        repeat(2) {
+            val gen: Long
+            val files: Array<out File>
+            synchronized(lock) {
+                recentPagesCache[noteId]?.let { return it }
+                gen = noteCacheGen[noteId] ?: 0L
+                val dir = File(pagesDir, noteId)
+                files = if (dir.exists()) dir.listFiles { f -> f.extension == "json" }.orEmpty() else emptyArray()
+            }
+            // Disk reads and Gson parsing run outside synchronized(lock) so UI openPages never stalls behind thumbnails.
+            val byId = readPagesFromFiles(files)
+            synchronized(lock) {
+                recentPagesCache[noteId]?.let { return it }
+                if ((noteCacheGen[noteId] ?: 0L) == gen) {
+                    for ((key, pg) in stagedPages) {
+                        if (key.first == noteId) byId[pg.id] = pg
+                    }
+                    if (byId.isEmpty()) {
+                        return listOf(PageData(index = 0, paperTemplate = fallbackTemplate, paperColor = fallbackColor))
+                    }
+                    val sorted = byId.values.sortedBy { it.index }
+                    putPagesCacheLocked(noteId, sorted)
+                    return sorted
                 }
             }
         }
-        for ((key, pg) in stagedPages) {
-            if (key.first == noteId) byId[pg.id] = pg
+        return synchronized(lock) {
+            recentPagesCache[noteId]?.let { return it }
+            val dir = File(pagesDir, noteId)
+            val files = if (dir.exists()) dir.listFiles { f -> f.extension == "json" }.orEmpty() else emptyArray()
+            val byId = readPagesFromFiles(files)
+            for ((key, pg) in stagedPages) {
+                if (key.first == noteId) byId[pg.id] = pg
+            }
+            if (byId.isEmpty()) {
+                return listOf(PageData(index = 0, paperTemplate = fallbackTemplate, paperColor = fallbackColor))
+            }
+            val sorted = byId.values.sortedBy { it.index }
+            putPagesCacheLocked(noteId, sorted)
+            sorted
         }
-        if (byId.isEmpty()) {
-            return listOf(PageData(index = 0, paperTemplate = fallbackTemplate, paperColor = fallbackColor))
+    }
+
+    /**
+     * Loads only the lowest-index page of [noteId] for library thumbnail rendering.
+     * Avoids holding [lock] during disk I/O and skips parsing ink on all other pages via JsonReader.
+     */
+    fun loadFirstPageForPreview(
+        noteId: String,
+        fallbackTemplate: String = PaperTemplate.GRID.id,
+        fallbackColor: String = PaperColor.BLACK.id,
+    ): PageData {
+        val files = synchronized(lock) {
+            recentPagesCache[noteId]?.firstOrNull()?.let { return it }
+            val dir = File(pagesDir, noteId)
+            if (dir.exists()) dir.listFiles { f -> f.extension == "json" }.orEmpty() else emptyArray()
         }
-        return byId.values.sortedBy { it.index }
+        val firstFromDisk: PageData? = when (files.size) {
+            0 -> null
+            1 -> runCatching { gson.fromJson(files[0].readText(), PageData::class.java) }.getOrNull()
+            else -> {
+                var bestFile: File? = null
+                var bestIndex = Int.MAX_VALUE
+                for (file in files) {
+                    val idx = runCatching {
+                        var found = Int.MAX_VALUE
+                        JsonReader(file.bufferedReader()).use { json ->
+                            json.beginObject()
+                            while (json.hasNext()) {
+                                if (json.nextName() == "index") {
+                                    found = json.nextInt()
+                                } else {
+                                    json.skipValue()
+                                }
+                            }
+                        }
+                        found
+                    }.getOrDefault(Int.MAX_VALUE)
+                    if (bestFile == null || idx < bestIndex) {
+                        bestFile = file
+                        bestIndex = idx
+                    }
+                }
+                bestFile?.let { f -> runCatching { gson.fromJson(f.readText(), PageData::class.java) }.getOrNull() }
+            }
+        }
+        return synchronized(lock) {
+            recentPagesCache[noteId]?.firstOrNull()?.let { return it }
+            var best = firstFromDisk
+            for ((key, pg) in stagedPages) {
+                if (key.first != noteId) continue
+                if (best == null || pg.id == best.id || pg.index < best.index) {
+                    best = pg
+                }
+            }
+            best ?: PageData(index = 0, paperTemplate = fallbackTemplate, paperColor = fallbackColor)
+        }
+    }
+
+    /** Preloads recent notes' pages into RAM on a background IO thread so opening a canvas hits cache instantly. */
+    fun warmPagesCache(noteIds: List<String>) {
+        for (noteId in noteIds.take(12)) {
+            val cached = synchronized(lock) { recentPagesCache.containsKey(noteId) }
+            if (!cached) {
+                loadPages(noteId)
+            }
+        }
     }
 
     /** The note in the editor. Its pages are in memory there and would replace what a sync brings, so a sync leaves it alone. */
     private var openNoteId: String? = null
 
-    fun openPages(noteId: String, fallbackTemplate: String, fallbackColor: String): List<PageData> = synchronized(lock) {
-        openNoteId = noteId
-        loadPages(noteId, fallbackTemplate, fallbackColor)
+    fun openPages(noteId: String, fallbackTemplate: String, fallbackColor: String): List<PageData> {
+        synchronized(lock) { openNoteId = noteId }
+        return loadPages(noteId, fallbackTemplate, fallbackColor)
     }
 
     fun closePages(noteId: String) = synchronized(lock) {
@@ -216,6 +354,7 @@ class LocalStore(context: Context) {
     fun savePage(noteId: String, page: PageData) = synchronized(lock) {
         stagedPages.remove(noteId to page.id)
         replaceFile(File(notePagesDir(noteId), "${page.id}.json"), gson.toJson(page))
+        updateCachedPageLocked(noteId, page)
     }
 
     private fun replaceFile(file: File, text: String) {
@@ -232,6 +371,7 @@ class LocalStore(context: Context) {
         stagedPages.remove(noteId to pageId)
         replaceFile(pageSyncFile(noteId), gson.toJson(loadPageSync(noteId).withDeleted(pageId, updatedAt)))
         File(notePagesDir(noteId), "$pageId.json").delete()
+        invalidatePagesCacheLocked(noteId)
     }
 
     /** Next to the pages, but not a .json file, because every one of those is a page. */
@@ -309,6 +449,7 @@ class LocalStore(context: Context) {
             }
         }
         savePage(noteId, page)
+        invalidatePagesCacheLocked(noteId)
         updatePageSync(noteId, uid) { it.withUploaded(page.id, page.updatedAt) }
     }
 
@@ -319,6 +460,7 @@ class LocalStore(context: Context) {
     fun finishPull(note: NoteMeta, uid: String, plan: PageSync.Pull, inCloud: Map<String, Long>): NoteMeta? = synchronized(lock) {
         if (openNoteId == note.id) return null
         for (pageId in plan.remove) File(notePagesDir(note.id), "$pageId.json").delete()
+        if (plan.remove.isNotEmpty()) invalidatePagesCacheLocked(note.id)
         val here = getNote(note.id)
         val before = pageSync(note.id, uid)
         updatePageSync(note.id, uid) {
@@ -343,6 +485,7 @@ class LocalStore(context: Context) {
 
     fun deleteNotePages(noteId: String) = synchronized(lock) {
         stagedPages.keys.removeAll { it.first == noteId }
+        invalidatePagesCacheLocked(noteId)
         File(pagesDir, noteId).deleteRecursively()
     }
 

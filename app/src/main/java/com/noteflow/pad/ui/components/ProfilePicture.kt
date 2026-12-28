@@ -20,8 +20,8 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.noteflow.pad.data.ProfileFace
-import com.noteflow.pad.ui.theme.LinenBrand
 import com.noteflow.pad.ui.theme.NoteFlowColors
+import com.noteflow.pad.ui.theme.SuminekoBrand
 import com.noteflow.pad.ui.theme.outlinedPaper
 
 /** The picture of a profile: a small face on a matte tile. */
@@ -47,7 +47,8 @@ private val Seaweed = Color(0xFF454A47)
 
 private fun tileOf(face: ProfileFace): Color = when (face) {
     ProfileFace.CAT -> Color(0xFFB9C2CC)
-    ProfileFace.BUNNY -> LinenBrand.Sakura
+    // Blush itself is only for cheeks and ears, and the ears have to be seen in front of this.
+    ProfileFace.BUNNY -> Color(0xFFD9C3C0)
     ProfileFace.BEAR -> Color(0xFFDDD5C8)
     ProfileFace.FOX -> Color(0xFFDCD9CE)
     ProfileFace.PANDA -> Color(0xFFB9C4B7)
@@ -58,12 +59,12 @@ private fun tileOf(face: ProfileFace): Color = when (face) {
 
 private fun DrawScope.part(path: Path, color: Color) {
     drawPath(path, color)
-    drawPath(path, LinenBrand.Sumi, style = Line)
+    drawPath(path, SuminekoBrand.Ink, style = Line)
 }
 
 private fun DrawScope.part(oval: Rect, color: Color) {
     drawOval(color, oval.topLeft, oval.size)
-    drawOval(LinenBrand.Sumi, oval.topLeft, oval.size, style = Line)
+    drawOval(SuminekoBrand.Ink, oval.topLeft, oval.size, style = Line)
 }
 
 /** An ear that ends in a tip. */
@@ -92,26 +93,26 @@ private fun DrawScope.drawFace(face: ProfileFace) {
     val head = Rect(left = 11.5f, top = 20f, right = 52.5f, bottom = 55f)
     when (face) {
         ProfileFace.CAT -> {
-            for (side in SIDES) pointedEar(side, LinenBrand.Paper, LinenBrand.Sakura)
-            part(head, LinenBrand.Paper)
+            for (side in SIDES) pointedEar(side, SuminekoBrand.Milk, SuminekoBrand.Blush)
+            part(head, SuminekoBrand.Milk)
             for (side in SIDES) {
-                drawLine(LinenBrand.Sumi, Offset(MIDDLE + side * 16.5f, 40f), Offset(MIDDLE + side * 24.5f, 38.4f), 1.5f, StrokeCap.Round)
-                drawLine(LinenBrand.Sumi, Offset(MIDDLE + side * 16f, 44f), Offset(MIDDLE + side * 23.5f, 45.2f), 1.5f, StrokeCap.Round)
+                drawLine(SuminekoBrand.Ink, Offset(MIDDLE + side * 16.5f, 40f), Offset(MIDDLE + side * 24.5f, 38.4f), 1.5f, StrokeCap.Round)
+                drawLine(SuminekoBrand.Ink, Offset(MIDDLE + side * 16f, 44f), Offset(MIDDLE + side * 23.5f, 45.2f), 1.5f, StrokeCap.Round)
             }
             eyesAndMouth(36f)
         }
 
         ProfileFace.BUNNY -> {
             for (side in SIDES) rotate(side * 9f, pivot = Offset(MIDDLE + side * 8f, 28f)) {
-                part(Rect(MIDDLE + side * 8f - 5.4f, 3.5f, MIDDLE + side * 8f + 5.4f, 33f), LinenBrand.Paper)
-                drawOval(LinenBrand.Sakura, Offset(MIDDLE + side * 8f - 2.5f, 8.5f), Size(5f, 18f))
+                part(Rect(MIDDLE + side * 8f - 5.4f, 3.5f, MIDDLE + side * 8f + 5.4f, 33f), SuminekoBrand.Milk)
+                drawOval(SuminekoBrand.Blush, Offset(MIDDLE + side * 8f - 2.5f, 8.5f), Size(5f, 18f))
             }
-            part(head.translate(0f, 2f), LinenBrand.Paper)
+            part(head.translate(0f, 2f), SuminekoBrand.Milk)
             eyesAndMouth(38.5f)
         }
 
         ProfileFace.BEAR -> {
-            for (side in SIDES) roundEar(side, BearFur, LinenBrand.Stone)
+            for (side in SIDES) roundEar(side, BearFur, SuminekoBrand.Biscuit)
             part(head, BearFur)
             eyesAndMouth(36f)
         }
@@ -121,15 +122,15 @@ private fun DrawScope.drawFace(face: ProfileFace) {
             val round = Path().apply { addOval(head) }
             drawPath(round, FoxFur)
             clipPath(round) {
-                for (side in SIDES) drawOval(LinenBrand.Paper, Offset(MIDDLE + side * 15f - 15f, 38.5f), Size(30f, 26f))
+                for (side in SIDES) drawOval(SuminekoBrand.Milk, Offset(MIDDLE + side * 15f - 15f, 38.5f), Size(30f, 26f))
             }
-            drawPath(round, LinenBrand.Sumi, style = Line)
+            drawPath(round, SuminekoBrand.Ink, style = Line)
             eyesAndMouth(36f, wink = true)
         }
 
         ProfileFace.PANDA -> {
             for (side in SIDES) roundEar(side, DarkFur, DarkFur)
-            part(head, LinenBrand.Paper)
+            part(head, SuminekoBrand.Milk)
             for (side in SIDES) rotate(side * 28f, pivot = Offset(MIDDLE + side * 8.4f, 36.5f)) {
                 drawOval(PandaPatch, Offset(MIDDLE + side * 8.4f - 4.8f, 30.3f), Size(9.6f, 12.4f))
             }
@@ -146,13 +147,13 @@ private fun DrawScope.drawFace(face: ProfileFace) {
                 quadraticTo(5f, 55f, 9.5f, 42f)
                 close()
             }
-            part(ball, LinenBrand.Paper)
+            part(ball, SuminekoBrand.Milk)
             drawRoundRect(Seaweed, Offset(23f, 45f), Size(18f, 10f), CornerRadius(2f))
             eyesAndMouth(33f, spread = 6.8f)
         }
 
         ProfileFace.SPROUT -> {
-            drawLine(LinenBrand.Sumi, Offset(MIDDLE, 22f), Offset(MIDDLE, 14f), 2.4f, StrokeCap.Round)
+            drawLine(SuminekoBrand.Ink, Offset(MIDDLE, 22f), Offset(MIDDLE, 14f), 2.4f, StrokeCap.Round)
             for (side in SIDES) part(
                 Path().apply {
                     moveTo(MIDDLE, 15f)
@@ -162,7 +163,7 @@ private fun DrawScope.drawFace(face: ProfileFace) {
                 },
                 Leaf,
             )
-            part(head, LinenBrand.Pebble)
+            part(head, SuminekoBrand.Biscuit)
             eyesAndMouth(36f)
         }
 
@@ -178,7 +179,7 @@ private fun DrawScope.drawFace(face: ProfileFace) {
                 quadraticTo(18.1f, 59f, 13.5f, 55f)
                 close()
             }
-            part(body, LinenBrand.Paper)
+            part(body, SuminekoBrand.Milk)
             eyesAndMouth(31f, open = true)
         }
     }

@@ -44,11 +44,12 @@ import com.noteflow.pad.R
 import com.noteflow.pad.model.BeautifyFont
 import java.util.concurrent.ConcurrentHashMap
 
-val LocalLinenColors = staticCompositionLocalOf { LightLinenPalette }
+val LocalLinenColors = staticCompositionLocalOf { LightSuminekoPalette }
 
 /**
  * The colors of the theme in use. Some names are older than the colors: CanvasBlack is the background behind lists and
- * inside wells, ToolbarDark is the matte stone of bars and side sheets, AccentBlue is slate and DangerRed is clay.
+ * inside wells, ToolbarDark is the biscuit of bars and side sheets (cacao at night), AccentBlue is cocoa (caramel at night)
+ * and DangerRed is berry.
  */
 object NoteFlowColors {
     val isDark: Boolean @Composable @ReadOnlyComposable get() = LocalLinenColors.current.isDark
@@ -180,81 +181,81 @@ object NoteFlowFonts {
 
 // Every role is set here. Material fills in lavender for those that are not.
 private val LinenLightColorScheme = lightColorScheme(
-    primary = LinenBrand.Slate,
-    onPrimary = LinenBrand.Paper,
-    primaryContainer = LinenBrand.SlateSoft,
-    onPrimaryContainer = LinenBrand.Sumi,
-    inversePrimary = LinenBrand.SlateNight,
-    secondary = LinenBrand.Graphite,
-    onSecondary = LinenBrand.Paper,
-    secondaryContainer = LinenBrand.Pebble,
-    onSecondaryContainer = LinenBrand.Sumi,
-    tertiary = LinenBrand.Taupe,
-    onTertiary = LinenBrand.Paper,
-    tertiaryContainer = LinenBrand.Pebble,
-    onTertiaryContainer = LinenBrand.Sumi,
-    background = LinenBrand.Washi,
-    onBackground = LinenBrand.Sumi,
-    surface = LinenBrand.Paper,
-    onSurface = LinenBrand.Sumi,
-    surfaceVariant = LinenBrand.Washi,
-    onSurfaceVariant = LinenBrand.Charcoal,
-    surfaceTint = LinenBrand.Paper,
-    inverseSurface = LinenBrand.Sumi,
-    inverseOnSurface = LinenBrand.Chalk,
-    error = LinenBrand.Clay,
-    onError = LinenBrand.Paper,
-    errorContainer = LinenBrand.Pebble,
-    onErrorContainer = LinenBrand.Clay,
-    outline = LinenBrand.Sumi,
-    outlineVariant = LinenBrand.GridLine,
-    scrim = LinenBrand.Sumi,
-    surfaceBright = LinenBrand.Paper,
-    surfaceDim = LinenBrand.Stone,
-    surfaceContainerLowest = LinenBrand.Paper,
-    surfaceContainerLow = LinenBrand.Paper,
-    surfaceContainer = LinenBrand.Paper,
-    surfaceContainerHigh = LinenBrand.Paper,
-    surfaceContainerHighest = LinenBrand.Pebble,
+    primary = SuminekoBrand.Cocoa,
+    onPrimary = SuminekoBrand.Milk,
+    primaryContainer = SuminekoBrand.Latte,
+    onPrimaryContainer = SuminekoBrand.Ink,
+    inversePrimary = SuminekoBrand.Caramel,
+    secondary = SuminekoBrand.Mocha,
+    onSecondary = SuminekoBrand.Milk,
+    secondaryContainer = SuminekoBrand.Biscuit,
+    onSecondaryContainer = SuminekoBrand.Ink,
+    tertiary = SuminekoBrand.Honey,
+    onTertiary = SuminekoBrand.Milk,
+    tertiaryContainer = SuminekoBrand.Biscuit,
+    onTertiaryContainer = SuminekoBrand.Ink,
+    background = SuminekoBrand.Cream,
+    onBackground = SuminekoBrand.Ink,
+    surface = SuminekoBrand.Milk,
+    onSurface = SuminekoBrand.Ink,
+    surfaceVariant = SuminekoBrand.Cream,
+    onSurfaceVariant = SuminekoBrand.Bark,
+    surfaceTint = SuminekoBrand.Milk,
+    inverseSurface = SuminekoBrand.Ink,
+    inverseOnSurface = SuminekoBrand.Foam,
+    error = SuminekoBrand.Berry,
+    onError = SuminekoBrand.Milk,
+    errorContainer = SuminekoBrand.Biscuit,
+    onErrorContainer = SuminekoBrand.Berry,
+    outline = SuminekoBrand.Ink,
+    outlineVariant = SuminekoBrand.Crumb,
+    scrim = SuminekoBrand.Ink,
+    surfaceBright = SuminekoBrand.Milk,
+    surfaceDim = SuminekoBrand.Biscuit,
+    surfaceContainerLowest = SuminekoBrand.Milk,
+    surfaceContainerLow = SuminekoBrand.Milk,
+    surfaceContainer = SuminekoBrand.Milk,
+    surfaceContainerHigh = SuminekoBrand.Milk,
+    surfaceContainerHighest = SuminekoBrand.Biscuit,
 )
 
 private val LinenDarkColorScheme = darkColorScheme(
-    primary = LinenBrand.SlateNight,
-    onPrimary = LinenBrand.Night,
-    primaryContainer = LinenBrand.SlateNightSoft,
-    onPrimaryContainer = LinenBrand.Chalk,
-    inversePrimary = LinenBrand.Slate,
-    secondary = LinenBrand.ChalkMuted,
-    onSecondary = LinenBrand.Night,
-    secondaryContainer = LinenBrand.NightLine,
-    onSecondaryContainer = LinenBrand.Chalk,
-    tertiary = LinenBrand.TaupeNight,
-    onTertiary = LinenBrand.Night,
-    tertiaryContainer = LinenBrand.NightLine,
-    onTertiaryContainer = LinenBrand.Chalk,
-    background = LinenBrand.Night,
-    onBackground = LinenBrand.Chalk,
-    surface = LinenBrand.NightCard,
-    onSurface = LinenBrand.Chalk,
-    surfaceVariant = LinenBrand.NightBar,
-    onSurfaceVariant = LinenBrand.ChalkMuted,
-    surfaceTint = LinenBrand.NightCard,
-    inverseSurface = LinenBrand.Chalk,
-    inverseOnSurface = LinenBrand.Sumi,
-    error = LinenBrand.ClayNight,
-    onError = LinenBrand.Night,
-    errorContainer = LinenBrand.NightLine,
-    onErrorContainer = LinenBrand.ClayNight,
-    outline = LinenBrand.Chalk,
-    outlineVariant = LinenBrand.NightLine,
+    primary = SuminekoBrand.Caramel,
+    onPrimary = SuminekoBrand.Roast,
+    primaryContainer = SuminekoBrand.Ember,
+    onPrimaryContainer = SuminekoBrand.Foam,
+    inversePrimary = SuminekoBrand.Cocoa,
+    secondary = SuminekoBrand.Oat,
+    onSecondary = SuminekoBrand.Roast,
+    secondaryContainer = SuminekoBrand.Husk,
+    onSecondaryContainer = SuminekoBrand.Foam,
+    tertiary = SuminekoBrand.NightHoney,
+    onTertiary = SuminekoBrand.Roast,
+    tertiaryContainer = SuminekoBrand.Husk,
+    onTertiaryContainer = SuminekoBrand.Foam,
+    background = SuminekoBrand.Roast,
+    onBackground = SuminekoBrand.Foam,
+    surface = SuminekoBrand.Cacao,
+    onSurface = SuminekoBrand.Foam,
+    surfaceVariant = SuminekoBrand.Cacao,
+    onSurfaceVariant = SuminekoBrand.Oat,
+    surfaceTint = SuminekoBrand.Cacao,
+    inverseSurface = SuminekoBrand.Foam,
+    inverseOnSurface = SuminekoBrand.Ink,
+    error = SuminekoBrand.NightBerry,
+    onError = SuminekoBrand.Roast,
+    errorContainer = SuminekoBrand.Husk,
+    onErrorContainer = SuminekoBrand.NightBerry,
+    outline = SuminekoBrand.Foam,
+    outlineVariant = SuminekoBrand.Husk,
     scrim = Color.Black,
-    surfaceBright = LinenBrand.NightLine,
-    surfaceDim = LinenBrand.Night,
-    surfaceContainerLowest = LinenBrand.Night,
-    surfaceContainerLow = LinenBrand.NightBar,
-    surfaceContainer = LinenBrand.NightCard,
-    surfaceContainerHigh = LinenBrand.NightCard,
-    surfaceContainerHighest = LinenBrand.NightLine,
+    surfaceBright = SuminekoBrand.Husk,
+    surfaceDim = SuminekoBrand.Roast,
+    surfaceContainerLowest = SuminekoBrand.Roast,
+    surfaceContainerLow = SuminekoBrand.Cacao,
+    surfaceContainer = SuminekoBrand.Cacao,
+    surfaceContainerHigh = SuminekoBrand.Cacao,
+    surfaceContainerHighest = SuminekoBrand.Husk,
 )
 
 private val LinenTypography = Typography(
@@ -332,20 +333,21 @@ fun LinenCategoryPill(
     }
 }
 
-/** The sketchbook of the app icon, on paper in both themes. */
+/** The app icon: the ink cat on butter, and the cream cat on roast in the dark theme. */
 @Composable
 fun LinenLogoBadge(size: Dp = 38.dp, modifier: Modifier = Modifier) {
+    val night = NoteFlowColors.isDark
     Box(
         modifier = modifier
-            .outlinedPaper(LinenBrand.Washi, LinenBrand.Sumi, 11.dp)
+            .outlinedPaper(if (night) SuminekoBrand.Roast else SuminekoBrand.Butter, NoteFlowColors.CardBorder, 11.dp)
             .requiredSize(size),
         contentAlignment = Alignment.Center,
     ) {
         Image(
-            painter = painterResource(id = R.drawable.linen_mascot),
+            painter = painterResource(id = if (night) R.drawable.linen_mascot_night else R.drawable.linen_mascot),
             contentDescription = "Linen Anime",
             contentScale = ContentScale.Fit,
-            modifier = Modifier.requiredSize(size * 0.86f),
+            modifier = Modifier.requiredSize(size),
         )
     }
 }
@@ -355,7 +357,7 @@ fun NoteFlowTheme(
     darkTheme: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val colors = if (darkTheme) DarkLinenPalette else LightLinenPalette
+    val colors = if (darkTheme) DarkSuminekoPalette else LightSuminekoPalette
     CompositionLocalProvider(LocalLinenColors provides colors, LocalContentColor provides colors.textPrimary) {
         MaterialTheme(
             colorScheme = if (darkTheme) LinenDarkColorScheme else LinenLightColorScheme,
@@ -366,7 +368,7 @@ fun NoteFlowTheme(
 }
 
 /**
- * Pills, panels, menus and dialogs float over the page as white paper with black ink, in the dark theme too.
+ * Pills, panels, menus and dialogs float over the page as milk-white paper with dark ink, in the dark theme too.
  * Wrap them in this whatever the theme is, so that nothing inside starts over when the theme changes.
  */
 @Composable

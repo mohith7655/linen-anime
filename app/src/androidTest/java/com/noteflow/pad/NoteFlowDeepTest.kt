@@ -677,7 +677,7 @@ class NoteFlowDeepTest {
             lastY = view.panY
         }
 
-        // 3. Draw a real stylus stroke, wait 240ms (>180ms grace), verify swiping works right away!
+        // 3. Draw a real stylus stroke, wait past the 900 ms palm guard, verify swiping works again!
         val ts = SystemClock.uptimeMillis()
         inst.runOnMainSync {
             view.dispatchTouchEvent(pointerEvent(ts, ts, MotionEvent.ACTION_DOWN, listOf(Triple(0, 300f, 300f)), listOf(MotionEvent.TOOL_TYPE_STYLUS)))
@@ -685,7 +685,7 @@ class NoteFlowDeepTest {
             view.dispatchTouchEvent(pointerEvent(ts, ts + 40L, MotionEvent.ACTION_UP, listOf(Triple(0, 460f, 315f)), listOf(MotionEvent.TOOL_TYPE_STYLUS)))
         }
         assertEquals("Real stylus stroke must record", 1, strokes)
-        Thread.sleep(240L)
+        Thread.sleep(950L)
 
         // 4. Simulate popover dismissing with a DROPPED ACTION_UP, then a brand-new swipe!
         val tp = SystemClock.uptimeMillis()

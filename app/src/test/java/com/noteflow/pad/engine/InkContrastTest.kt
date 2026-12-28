@@ -7,6 +7,7 @@ import com.noteflow.pad.model.PageContent
 import com.noteflow.pad.model.PaperColor
 import com.noteflow.pad.model.ShapeItem
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class InkContrastTest {
@@ -76,6 +77,32 @@ class InkContrastTest {
             assertEquals(inks.map { it.onLight }, InkContrast.adaptContentInkForPaper(dark.content, light).content.strokes.map { it.colorArgb })
         }
         assertEquals(0, InkContrast.adaptContentInkForPaper(written, PaperColor.WHITE).changedCount)
+    }
+
+    /** Four palettes for each paper, with an ink for each of the three roles that can be told apart and read on that paper. */
+    @Test
+    fun everyPaperHasFourPalettesThatCanBeReadOnIt() {
+        fun light(argb: Long): Double {
+            val (r, g, b) = listOf(16, 8, 0).map { shift ->
+                val c = ((argb shr shift) and 0xFF) / 255.0
+                if (c <= 0.04045) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+        for (paper in PaperColor.entries) {
+            val palettes = LinenInks.palettesFor(paper)
+            assertEquals("$paper", 4, palettes.size)
+            val inks = palettes.flatMap { it.inks }
+            assertEquals("$paper: three inks in each", List(4) { LinenInks.quick.size }, palettes.map { it.inks.size })
+            assertEquals("$paper: no color twice", 12, inks.map { it.argb }.toSet().size)
+            assertEquals("$paper: no name twice", 12, inks.map { it.label }.toSet().size)
+            for (ink in inks) {
+                val (dark, bright) = listOf(light(ink.argb), light(paper.bgArgb)).sorted()
+                val contrast = (bright + 0.05) / (dark + 0.05)
+                assertEquals("${ink.label} is opaque", 0xFFL, ink.argb shr 24)
+                assertTrue("${ink.label} on $paper: $contrast", contrast >= 2.7)
+            }
+        }
     }
 
     @Test

@@ -122,6 +122,7 @@ internal class EditorHarness : AutoCloseable {
                             initialPrefs = prefs,
                             themeMode = mode,
                             onThemeModeChange = { mode = it },
+                            onHideSystemBars = activity::hideSystemBars,
                             onBack = {},
                             onPickImage = {},
                             onExportSharePdf = { _, _ -> },

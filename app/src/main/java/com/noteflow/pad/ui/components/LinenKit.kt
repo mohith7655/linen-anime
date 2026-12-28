@@ -79,10 +79,10 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import com.noteflow.pad.ui.theme.LinenBrand
 import com.noteflow.pad.ui.theme.NoteFlowColors
 import com.noteflow.pad.ui.theme.NoteFlowFonts
 import com.noteflow.pad.ui.theme.PaperTheme
+import com.noteflow.pad.ui.theme.SuminekoBrand
 import com.noteflow.pad.ui.theme.paperSheet
 
 // The controls that panels, menus, dialogs and the library share. They take their colors from the theme around them.
@@ -104,7 +104,7 @@ fun InkSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, modifier:
             Modifier
                 .offset(x = x)
                 .size(26.dp)
-                .background(LinenBrand.Paper, CircleShape)
+                .background(SuminekoBrand.Milk, CircleShape)
                 .border(2.dp, NoteFlowColors.CardBorder, CircleShape),
         )
     }
@@ -150,7 +150,6 @@ fun PillSlider(
     val outline = NoteFlowColors.CardBorder
     val empty = NoteFlowColors.ToggleTrackOff
     val filled = NoteFlowColors.AccentBlue
-    val accent = if (NoteFlowColors.isDark) LinenBrand.SlateNight else LinenBrand.Slate
     Canvas(
         modifier = modifier
             .fillMaxWidth()
@@ -178,7 +177,7 @@ fun PillSlider(
             for (row in 0 until 4) {
                 for (col in 0..(size.width / tile).toInt()) {
                     drawRect(
-                        if ((row + col) % 2 == 0) LinenBrand.Paper else LinenBrand.GridLine,
+                        if ((row + col) % 2 == 0) SuminekoBrand.Milk else SuminekoBrand.Crumb,
                         Offset(col * tile, row * tile),
                         Size(tile + 0.5f, tile + 0.5f),
                     )
@@ -191,9 +190,9 @@ fun PillSlider(
         else drawRoundRect(filled.copy(alpha = 0.28f), size = Size(thumb.x + r, size.height), cornerRadius = CornerRadius(r, r))
         drawRoundRect(outline, Offset(line / 2, line / 2), Size(size.width - line, size.height - line), CornerRadius(r, r), Stroke(line))
         val ring = 2.dp.toPx()
-        drawCircle(LinenBrand.Pebble, radius = r - ring / 2, center = thumb)
-        drawCircle(accent, radius = r * 0.28f, center = thumb)
-        drawCircle(LinenBrand.Sumi, radius = r - ring / 2, center = thumb, style = Stroke(ring))
+        drawCircle(SuminekoBrand.Biscuit, radius = r - ring / 2, center = thumb)
+        drawCircle(filled, radius = r * 0.28f, center = thumb)
+        drawCircle(SuminekoBrand.Ink, radius = r - ring / 2, center = thumb, style = Stroke(ring))
     }
 }
 
@@ -249,7 +248,7 @@ fun InkButton(
     }
 }
 
-/** Something that can be chosen: soft slate with a slate ring once it is. */
+/** Something that can be chosen: latte with a cocoa ring once it is. */
 @Composable
 fun Modifier.choice(selected: Boolean, cornerRadius: Dp = 10.dp): Modifier {
     val shape = RoundedCornerShape(cornerRadius)
@@ -429,7 +428,7 @@ internal fun DialogLabel(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** A text field with an ink outline as thick as all the others. It turns slate while you type in it. */
+/** A text field with an ink outline as thick as all the others. It turns cocoa while you type in it. */
 @Composable
 internal fun InkTextField(
     value: String,

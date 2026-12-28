@@ -548,6 +548,35 @@ class EditorFlowTest {
         }
     }
 
+    /** The third tab of the color panel has the palettes for the paper of the page, and all of them. */
+    @Test
+    fun theDefaultTabOffersThePalettesForThePaper() {
+        for (paper in PaperColor.entries) for (portrait in listOf(true, false)) EditorHarness().use { h ->
+            h.open(note(1).copy(paperColor = paper.id), listOf(page(0).copy(paperColor = paper.id)), portrait = portrait)
+            val what = "$paper, portrait=$portrait"
+            h.click("Color 2")
+            if (!h.shows("Sliders", false)) h.click("Color 2")
+            h.click("Default")
+            h.settle(300)
+            h.screenshot("flow-palettes-${paper.id}-${if (portrait) "portrait" else "landscape"}")
+            val palettes = LinenInks.palettesFor(paper)
+            for (palette in palettes) {
+                assertTrue("$what: ${palette.name}", h.shows(palette.name, false))
+                for (ink in palette.inks) assertTrue("$what: ${ink.label}", h.shows(ink.label, false))
+            }
+            for (ink in listOf(palettes.first().inks[1], palettes[1].inks[2])) {
+                h.click(ink.label)
+                assertEquals("$what: ${ink.label}", ink.argb, h.onMain { h.canvas.inkColorArgb })
+            }
+            assertTrue("$what: the panel stays open to try another", h.shows("Sliders", false))
+            assertEquals("$what: and the color is kept for this paper", palettes[1].inks[2].argb, when (paper) {
+                PaperColor.WHITE -> h.latestPrefs.whiteInkPresets
+                PaperColor.BLACK -> h.latestPrefs.blackInkPresets
+                PaperColor.CREAM -> h.latestPrefs.creamInkPresets
+            }!![1])
+        }
+    }
+
     @Test
     fun everyToolDoesWhatItSays() {
         EditorHarness().use { h ->

@@ -14,7 +14,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import com.noteflow.pad.model.EditorTool
-import com.noteflow.pad.ui.theme.LinenBrand
+import com.noteflow.pad.ui.theme.SuminekoBrand
 
 /**
  * The tools on the tool ring. The bar across the top has its own, see [BarTools]. A tool stands upright in a box of
@@ -24,15 +24,15 @@ internal const val FIGURE_WIDTH = 32f
 internal const val FIGURE_HEIGHT = 64f
 
 private const val CX = FIGURE_WIDTH / 2f
-private val Ink = LinenBrand.Sumi
+private val Ink = SuminekoBrand.Ink
 private val Outline = Stroke(width = 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round)
 private val FineOutline = Stroke(width = 1.4f, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
-private val DarkBody = Color(0xFF555559)
-private val Wood = Color(0xFFE6DFD3)
-private val Bristles = Color(0xFF2B2B2E)
-private val Sleeve = Color(0xFF566270)
-private val RulerBody = Color(0xFFE8E4DA)
+private val DarkBody = SuminekoBrand.Bark
+private val Wood = SuminekoBrand.Latte
+private val Bristles = Color(0xFF3A302A)
+private val Sleeve = SuminekoBrand.Cocoa
+private val RulerBody = SuminekoBrand.Butter
 
 /** A matte body: a little light on the left and shade on the right. */
 private fun matte(base: Color, halfWidth: Float): Brush = Brush.horizontalGradient(
@@ -78,7 +78,7 @@ private fun barrel(top: Float, halfTop: Float, bottom: Float, halfBottom: Float)
  */
 internal fun DrawScope.drawToolFigure(
     tool: EditorTool,
-    ink: Color = LinenBrand.Slate,
+    ink: Color = SuminekoBrand.Cocoa,
     blink: Boolean = false,
     showFace: Boolean = true,
     twinkle: Float = 0.5f,
@@ -107,14 +107,14 @@ internal fun DrawScope.drawToolFigure(
                 lineTo(CX + 2.3f, 11f)
                 close()
             }
-            part(tip, LinenBrand.Pebble)
+            part(tip, SuminekoBrand.Biscuit)
             // The ring where it opens
-            drawRect(LinenBrand.Pebble, Offset(CX - 5.6f, 25f), Size(11.2f, 3.2f))
+            drawRect(SuminekoBrand.Biscuit, Offset(CX - 5.6f, 25f), Size(11.2f, 3.2f))
             drawLine(Ink, Offset(CX - 5.6f, 25f), Offset(CX + 5.6f, 25f), strokeWidth = 1.4f)
             drawLine(Ink, Offset(CX - 5.6f, 28.2f), Offset(CX + 5.6f, 28.2f), strokeWidth = 1.4f)
             gleam(CX - 3.5f, 44f, 56f)
             face(CX - 0.9f, 35.5f, spread = 2.3f, radius = 1.3f, light = true)
-            block(CX + 4.2f, 31f, 3.8f, 21f, 1.9f, matte(LinenBrand.Pebble, 8f), FineOutline)
+            block(CX + 4.2f, 31f, 3.8f, 21f, 1.9f, matte(SuminekoBrand.Biscuit, 8f), FineOutline)
         }
 
         EditorTool.PENCIL -> {
@@ -143,7 +143,7 @@ internal fun DrawScope.drawToolFigure(
                 quadraticTo(CX - 5.8f, 61.5f, CX - 5.8f, 60f)
                 close()
             }
-            part(body, matte(LinenBrand.Graphite, 5.8f))
+            part(body, matte(SuminekoBrand.Mocha, 5.8f))
             // The edges of its six sides, apart from where the face is
             for (x in floatArrayOf(CX - 2f, CX + 2f)) {
                 drawLine(Ink.copy(alpha = 0.45f), Offset(x, 21f), Offset(x, 29f), strokeWidth = 1f)
@@ -153,7 +153,7 @@ internal fun DrawScope.drawToolFigure(
         }
 
         EditorTool.FOUNTAIN -> {
-            part(barrel(top = 32f, halfTop = 5f, bottom = 62f, halfBottom = 3.6f), matte(LinenBrand.Pebble, 5.4f))
+            part(barrel(top = 32f, halfTop = 5f, bottom = 62f, halfBottom = 3.6f), matte(SuminekoBrand.Biscuit, 5.4f))
             gleam(CX - 2.8f, 37f, 52f, strength = 0.8f)
             val nib = Path().apply {
                 moveTo(CX, 2.6f)
@@ -164,10 +164,10 @@ internal fun DrawScope.drawToolFigure(
                 quadraticTo(CX + 2.4f, 10f, CX, 2.6f)
                 close()
             }
-            part(nib, matte(LinenBrand.Paper, 6.6f))
+            part(nib, matte(SuminekoBrand.Milk, 6.6f))
             drawLine(Ink, Offset(CX, 4f), Offset(CX, 12.5f), strokeWidth = 1.3f, cap = StrokeCap.Round)
             drawCircle(Ink, radius = 1.5f, center = Offset(CX, 13.4f))
-            block(CX - 5.6f, 28.2f, 11.2f, 4.2f, 1.6f, matte(LinenBrand.Slate, 5.6f))
+            block(CX - 5.6f, 28.2f, 11.2f, 4.2f, 1.6f, matte(SuminekoBrand.Cocoa, 5.6f))
             face(CX, 19.5f, spread = 2.3f, radius = 1.2f, light = false)
         }
 
@@ -180,7 +180,7 @@ internal fun DrawScope.drawToolFigure(
                 lineTo(CX + 3f, 14f)
                 close()
             }
-            part(chisel, LinenBrand.Pebble)
+            part(chisel, SuminekoBrand.Biscuit)
             val shoulder = Path().apply {
                 moveTo(CX - 4f, 13f)
                 lineTo(CX + 4f, 13f)
@@ -199,13 +199,13 @@ internal fun DrawScope.drawToolFigure(
                 quadraticTo(CX - 8.7f, 56f, CX - 8.8f, 54.5f)
                 close()
             }
-            part(body, matte(LinenBrand.Paper, 9.6f))
+            part(body, matte(SuminekoBrand.Milk, 9.6f))
             block(CX - 9.6f, 22f, 19.2f, 4.2f, 1.2f, matte(ink, 9.6f))
             face(CX, 36.5f, spread = 3.8f, radius = 1.5f, light = false)
         }
 
         EditorTool.BRUSH -> {
-            part(barrel(top = 30f, halfTop = 5.2f, bottom = 62f, halfBottom = 3f), matte(LinenBrand.Slate, 5.4f))
+            part(barrel(top = 30f, halfTop = 5.2f, bottom = 62f, halfBottom = 3f), matte(SuminekoBrand.Cocoa, 5.4f))
             gleam(CX - 2.9f, 43f, 54f)
             val hair = Path().apply {
                 moveTo(CX + 0.8f, 2f)
@@ -219,7 +219,7 @@ internal fun DrawScope.drawToolFigure(
                 moveTo(CX - 0.4f, 8f)
                 quadraticTo(CX - 3f, 11.5f, CX - 2f, 16f)
             }
-            drawPath(shine, LinenBrand.Chalk.copy(alpha = 0.5f), style = FineOutline)
+            drawPath(shine, SuminekoBrand.Foam.copy(alpha = 0.5f), style = FineOutline)
             val ferrule = Path().apply {
                 moveTo(CX - 3.8f, 19f)
                 lineTo(CX + 3.8f, 19f)
@@ -241,21 +241,21 @@ internal fun DrawScope.drawToolFigure(
                 lineTo(CX - 3.8f, 15f)
                 close()
             }
-            part(step, LinenBrand.Pebble)
-            block(CX - 5.8f, 14.5f, 11.6f, 47f, 3.2f, matte(LinenBrand.Paper, 5.8f))
+            part(step, SuminekoBrand.Biscuit)
+            block(CX - 5.8f, 14.5f, 11.6f, 47f, 3.2f, matte(SuminekoBrand.Milk, 5.8f))
             if (tool == EditorTool.FINELINER) {
-                for (y in floatArrayOf(21f, 52f)) block(CX - 5.8f, y, 11.6f, 3f, 0.4f, matte(LinenBrand.Slate, 5.8f), FineOutline)
+                for (y in floatArrayOf(21f, 52f)) block(CX - 5.8f, y, 11.6f, 3f, 0.4f, matte(SuminekoBrand.Cocoa, 5.8f), FineOutline)
                 face(CX, 34f, spread = 2.5f, radius = 1.3f, light = false, wink = true)
             } else {
-                // Bands in the quiet inks stand for all colors at once
-                val bands = listOf(LinenBrand.Clay, LinenBrand.Taupe, LinenBrand.Sage, LinenBrand.Slate)
-                bands.forEachIndexed { i, band -> drawRect(matte(lerp(band, LinenBrand.Paper, 0.14f), 5.8f), Offset(CX - 5.8f, 18.4f + i * 3f), Size(11.6f, 3f)) }
+                // Bands in the brand's own colors stand for all colors at once
+                val bands = listOf(SuminekoBrand.Berry, SuminekoBrand.Honey, SuminekoBrand.Matcha, SuminekoBrand.Cocoa)
+                bands.forEachIndexed { i, band -> drawRect(matte(lerp(band, SuminekoBrand.Milk, 0.14f), 5.8f), Offset(CX - 5.8f, 18.4f + i * 3f), Size(11.6f, 3f)) }
                 drawLine(Ink, Offset(CX - 5.8f, 18.4f), Offset(CX + 5.8f, 18.4f), strokeWidth = 1.2f)
                 drawLine(Ink, Offset(CX - 5.8f, 30.4f), Offset(CX + 5.8f, 30.4f), strokeWidth = 1.2f)
                 drawRoundRect(Ink, Offset(CX - 5.8f, 14.5f), Size(11.6f, 47f), CornerRadius(3.2f, 3.2f), style = Outline)
                 face(CX, 36.5f, spread = 2.5f, radius = 1.3f, light = false)
-                drawSparkle(Offset(CX + 9.6f, 8.5f), size = 2.6f + 1.8f * twinkle, color = LinenBrand.Slate)
-                drawSparkle(Offset(CX - 9.4f, 15f), size = 3f - 1.4f * twinkle, color = LinenBrand.SlateNight)
+                drawSparkle(Offset(CX + 9.6f, 8.5f), size = 2.6f + 1.8f * twinkle, color = SuminekoBrand.Cocoa)
+                drawSparkle(Offset(CX - 9.4f, 15f), size = 3f - 1.4f * twinkle, color = SuminekoBrand.Caramel)
             }
         }
 
@@ -267,19 +267,19 @@ internal fun DrawScope.drawToolFigure(
                 cubicTo(CX + 5f, 44.5f, CX - 3f, 50f, CX + 1f, 60f)
             }
             drawPath(end, Ink, style = Stroke(width = 6.4f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            drawPath(end, LinenBrand.TaupeNight, style = Stroke(width = 2.9f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(end, SuminekoBrand.NightHoney, style = Stroke(width = 2.9f, cap = StrokeCap.Round, join = StrokeJoin.Round))
             val at = Offset(CX - 11.2f, 7f)
             val loop = Size(22.4f, 20.5f)
             val middle = Offset(CX, 17.25f)
-            drawOval(LinenBrand.Paper, at, loop)
+            drawOval(SuminekoBrand.Milk, at, loop)
             drawOval(Ink, at, loop, style = Stroke(width = 6.8f))
-            drawOval(LinenBrand.TaupeNight, at, loop, style = Stroke(width = 3.3f))
+            drawOval(SuminekoBrand.NightHoney, at, loop, style = Stroke(width = 3.3f))
             for (i in 0 until 16) {
                 withTransform({
                     scale(scaleX = 1f, scaleY = loop.height / loop.width, pivot = middle)
                     rotate(degrees = i * 22.5f, pivot = middle)
                 }) {
-                    drawLine(LinenBrand.Charcoal, Offset(CX + 9.9f, middle.y - 1.1f), Offset(CX + 12.3f, middle.y + 1.1f), strokeWidth = 1f, cap = StrokeCap.Round)
+                    drawLine(SuminekoBrand.Bark, Offset(CX + 9.9f, middle.y - 1.1f), Offset(CX + 12.3f, middle.y + 1.1f), strokeWidth = 1f, cap = StrokeCap.Round)
                 }
             }
             face(CX, 16f, spread = 3.1f, radius = 1.4f, light = false)
@@ -298,7 +298,7 @@ internal fun DrawScope.drawToolFigure(
                 quadraticTo(CX - 9f, 61f, CX - 9f, 56f)
                 close()
             }
-            part(rubber, matte(LinenBrand.Paper, 9f))
+            part(rubber, matte(SuminekoBrand.Milk, 9f))
             block(CX - 9.8f, 22.5f, 19.6f, 29f, 1.8f, matte(Sleeve, 9.8f))
             gleam(CX - 7.2f, 42f, 48f)
             face(CX, 34.5f, spread = 3.7f, radius = 1.5f, light = true)
@@ -328,9 +328,9 @@ internal fun DrawScope.drawKawaiiFace(
     winkRight: Boolean = false,
     blink: Boolean = false,
 ) {
-    val fg = if (lightFace) LinenBrand.Chalk else LinenBrand.Sumi
+    val fg = if (lightFace) SuminekoBrand.Foam else SuminekoBrand.Ink
     val line = eyeRadius * 0.86f
-    val cheek = LinenBrand.Sakura.copy(alpha = if (lightFace) 0.8f else 1f)
+    val cheek = SuminekoBrand.Blush.copy(alpha = if (lightFace) 0.8f else 1f)
     for (side in floatArrayOf(-1f, 1f)) {
         drawOval(
             cheek,
@@ -376,18 +376,7 @@ internal fun DrawScope.drawSparkle(center: Offset, size: Float, color: Color) {
     drawPath(star, color)
 }
 
-private val RainbowSelectionRing = listOf(
-    Color(0xFFFF4D4D),
-    Color(0xFFFFA62B),
-    Color(0xFFFFEB3B),
-    Color(0xFF4CD964),
-    Color(0xFF34C7F4),
-    Color(0xFF5856D6),
-    Color(0xFFD946EF),
-    Color(0xFFFF4D4D),
-)
-
-/** A drop of ink on the tool ring. A rainbow goes around the one in use. */
+/** A drop of ink on the tool ring. A cocoa ring goes around the one in use, as in the bar across the top. */
 internal fun DrawScope.drawInkOrb(
     center: Offset,
     radius: Float,
@@ -398,7 +387,7 @@ internal fun DrawScope.drawInkOrb(
 ) {
     val luminance = color.luminance()
     drawCircle(color, radius = radius, center = center)
-    drawCircle(LinenBrand.Sumi, radius = radius, center = center, style = Stroke(line))
+    drawCircle(SuminekoBrand.Ink, radius = radius, center = center, style = Stroke(line))
     drawArc(
         color = Color.White.copy(alpha = if (luminance > 0.36f) 0.75f else 0.3f),
         startAngle = 200f,
@@ -419,7 +408,7 @@ internal fun DrawScope.drawInkOrb(
     )
     if (selected) {
         drawCircle(
-            brush = Brush.sweepGradient(RainbowSelectionRing, center = center),
+            SuminekoBrand.Cocoa,
             radius = radius + line * 2.15f,
             center = center,
             style = Stroke(line * 1.2f),

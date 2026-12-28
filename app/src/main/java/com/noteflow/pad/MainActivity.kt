@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Bundle
 import android.util.Base64
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -38,6 +39,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
@@ -48,13 +51,13 @@ import com.google.android.gms.common.api.Scope
 import com.noteflow.pad.data.Profiles
 import com.noteflow.pad.data.Profiles.ownerOf
 import com.noteflow.pad.engine.DriveBackupManager
+import com.noteflow.pad.engine.HighRefreshRate
 import com.noteflow.pad.engine.PdfExporter
 import com.noteflow.pad.model.AppThemeMode
 import com.noteflow.pad.model.NoteMeta
 import com.noteflow.pad.model.NotebookMeta
 import com.noteflow.pad.model.PageData
 import com.noteflow.pad.model.PaperColor
-import com.noteflow.pad.ui.components.EditorBars
 import com.noteflow.pad.ui.screens.AuthAndDriveDialog
 import com.noteflow.pad.ui.screens.EditorScreen
 import com.noteflow.pad.ui.screens.LibraryScreen
@@ -74,6 +77,9 @@ class MainActivity : ComponentActivity() {
     private var pendingGoogleCallback: ((Result<String>) -> Unit)? = null
     private var pendingDriveCallback: ((Result<String>) -> Unit)? = null
     private var pendingImageCallback: ((String, Int, Int) -> Unit)? = null
+
+    /** While the canvas is locked, the clock and the battery at the top and the navigation bar at the bottom are hidden too. */
+    private var systemBarsHidden = false
 
     private val googleSignInLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -162,7 +168,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        requestHighRefreshRate()
+        HighRefreshRate.configureWindow(this)
+        // Reading or thinking over a page is not being away: the screen neither dims nor turns off while the app is open.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         setContent {
             var prefs by remember { mutableStateOf(app.localStore.loadPrefs()) }
@@ -188,6 +196,14 @@ class MainActivity : ComponentActivity() {
                 val notes = remember { mutableStateListOf<NoteMeta>().apply { addAll(app.localStore.loadNotes()) } }
                 var librarySection by rememberSaveable { mutableStateOf(LibrarySection.ALL) }
                 var openNote by remember { mutableStateOf<NoteMeta?>(null) }
+                // Warm the 12 most recent notes' pages into RAM right after frame 1 so opening any canvas is instantaneous.
+                androidx.compose.runtime.LaunchedEffect(Unit) {
+                    kotlinx.coroutines.delay(80L)
+                    val ids = notes.filter { !it.archived }.sortedByDescending { it.updatedAt }.take(12).map { it.id }
+                    withContext(Dispatchers.IO) {
+                        app.localStore.warmPagesCache(ids)
+                    }
+                }
 
                 // The main profile has the first name of the account until someone gives it another one.
                 val profiles = Profiles.from(notebooks, mainName = prefs.displayName.orEmpty().trim().substringBefore(' ').ifEmpty { "Me" })
@@ -335,15 +351,11 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val activeNote = openNote
-                // Above a note the strip with the clock belongs to the bar below it, which is dark in both themes. The strip at the
-                // bottom looks like the space around the page.
-                val topBarBg = when {
-                    activeNote != null -> EditorBars.TopBar
-                    choosesProfile -> NoteFlowColors.CanvasSurround
-                    else -> NoteFlowColors.ToolbarDark
-                }
+                // The strip with the clock belongs to the bar below it, above a note as in the library. The strip at the bottom looks
+                // like the space around the page.
+                val topBarBg = if (activeNote == null && choosesProfile) NoteFlowColors.CanvasSurround else NoteFlowColors.ToolbarDark
                 androidx.compose.runtime.SideEffect {
-                    WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = !isDark && activeNote == null
+                    WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = !isDark
                 }
                 val bottomBg = if (activeNote == null) NoteFlowColors.CanvasBlack else NoteFlowColors.CanvasSurround
                 Column(
@@ -540,6 +552,7 @@ class MainActivity : ComponentActivity() {
                             themeMode = themeMode,
                             onThemeModeChange = ::updateThemeMode,
                             onPaperBehindNavigationBar = { paperBehindBar.value = it },
+                            onHideSystemBars = ::hideSystemBars,
                             onBack = { latestMeta ->
                                 openNote = null
                                 reloadLocal()
@@ -707,36 +720,31 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        requestHighRefreshRate()
+        HighRefreshRate.requestWindowMode(this)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) requestHighRefreshRate()
+        if (hasFocus) HighRefreshRate.requestWindowMode(this)
+        // A dialog or another app may have brought them back.
+        if (hasFocus && systemBarsHidden) applySystemBars()
     }
 
-    /**
-     * Unlocks native 120Hz / 144Hz display refresh rate on Xiaomi Pad 8 (HyperOS Dynamic Refresh Rate
-     * otherwise throttles non-whitelisted apps to 60Hz while Mi Canvas runs at 144Hz).
-     */
-    private fun requestHighRefreshRate() {
-        runCatching {
-            val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                display
-            } else {
-                @Suppress("DEPRECATION")
-                windowManager.defaultDisplay
-            } ?: return
-            val activeMode = currentDisplay.mode ?: return
-            val bestMode = currentDisplay.supportedModes
-                .filter { it.physicalWidth == activeMode.physicalWidth && it.physicalHeight == activeMode.physicalHeight }
-                .maxByOrNull { it.refreshRate }
-                ?: return
-            if (bestMode.refreshRate > 61f && window.attributes.preferredDisplayModeId != bestMode.modeId) {
-                window.attributes = window.attributes.apply {
-                    preferredDisplayModeId = bestMode.modeId
-                }
-            }
+    internal fun hideSystemBars(hide: Boolean) {
+        if (hide == systemBarsHidden) return
+        systemBarsHidden = hide
+        applySystemBars()
+    }
+
+    private fun applySystemBars() {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (systemBarsHidden) {
+            // A swipe from the edge, as a resting hand makes one, only shows them for a moment. It takes a second one to leave the app.
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+            controller.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 }

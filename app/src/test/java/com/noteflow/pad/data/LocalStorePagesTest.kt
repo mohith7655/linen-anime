@@ -257,4 +257,48 @@ class LocalStorePagesTest {
         assertEquals(25L, store.pageVersions(note.id)["p1"])
         assertEquals("Fast Writing", store.getNote(note.id)?.title)
     }
+
+    @Test fun recentPagesCacheUpdatesOnSaveAndInvalidatesOnDeleteAndPull() {
+        store.savePage(note.id, page("p1", 10, index = 0, ink = listOf("s1")))
+        store.savePage(note.id, page("p2", 11, index = 1, ink = listOf("s2")))
+        // Warm cache
+        assertEquals(listOf("p1", "p2"), pageIds())
+        // Update via savePage and stagePageAndNote
+        store.savePage(note.id, page("p2", 12, index = 1, ink = listOf("s2", "s3")))
+        assertEquals(listOf(listOf("s1"), listOf("s2", "s3")), inks())
+        store.stagePageAndNote(note.id, page("p1", 15, index = 0, ink = listOf("s1", "s4")), note.copy(updatedAt = 15))
+        assertEquals(listOf(listOf("s1", "s4"), listOf("s2", "s3")), inks())
+        // Delete invalidates cache
+        store.deletePage(note.id, "p1", 16)
+        assertEquals(listOf("p2"), pageIds())
+        // Pull removing a cloud-deleted page invalidates cache
+        store.updatePageSync(note.id, "me") { it.withUploaded("p2", 12) }
+        pull(note.copy(updatedAt = 25), page("p3", 20, index = 0, ink = listOf("s9")))
+        assertEquals(listOf("p3"), pageIds())
+        // Delete all note pages invalidates cache
+        store.deleteNotePages(note.id)
+        assertEquals(1, store.loadPages(note.id).size)
+        assertTrue(store.loadPages(note.id).first().content.strokes.isEmpty())
+    }
+
+    @Test fun loadFirstPageForPreviewReturnsLowestIndexAndReflectsStagedChanges() {
+        store.savePage(note.id, page("p-late", 10, index = 2, ink = listOf("late")))
+        store.savePage(note.id, page("p-mid", 11, index = 1, ink = listOf("mid")))
+        store.savePage(note.id, page("p-first", 12, index = 0, ink = listOf("first")))
+
+        val coldStore = openStore()
+        val first = coldStore.loadFirstPageForPreview(note.id)
+        assertEquals("p-first", first.id)
+        assertEquals(listOf("first"), first.content.strokes.map { it.id })
+
+        // Reflects staged update to Page 1 immediately without loading all pages
+        coldStore.stagePageAndNote(
+            note.id,
+            page("p-first", 30, index = 0, ink = listOf("first", "staged")),
+            note.copy(updatedAt = 30),
+        )
+        val updated = coldStore.loadFirstPageForPreview(note.id)
+        assertEquals("p-first", updated.id)
+        assertEquals(listOf("first", "staged"), updated.content.strokes.map { it.id })
+    }
 }

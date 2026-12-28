@@ -26,7 +26,7 @@ android {
         applicationId = "com.noteflow.pad.anime"
         minSdk = 26
         targetSdk = 35
-        versionCode = 36
+        versionCode = 37
         versionName = "2.8.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -70,7 +70,7 @@ android {
             // Android compiles an app in advance only if it cannot be debugged. It starts and draws faster then.
             isDebuggable = false
             signingConfig = signingConfigs.getByName("debug")
-            versionNameSuffix = "-anime.16"
+            versionNameSuffix = "-anime.17"
             matchingFallbacks += "debug"
         }
     }

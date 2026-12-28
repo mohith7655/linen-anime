@@ -39,7 +39,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.noteflow.pad.model.EditorTool
 import com.noteflow.pad.model.ShapeKind
-import com.noteflow.pad.ui.theme.LinenBrand
+import com.noteflow.pad.ui.theme.SuminekoBrand
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -227,17 +227,17 @@ fun RadialToolPalette(
         }
 
         // The paper
-        translate(left = line, top = 3.dp.toPx()) { drawPath(sheet, LinenBrand.Sumi.copy(alpha = 0.14f)) }
-        drawPath(sheet, LinenBrand.Paper)
-        drawPath(sector(fanFrom, fanWide, hole, rim), LinenBrand.SlateSoft)
+        translate(left = line, top = 3.dp.toPx()) { drawPath(sheet, SuminekoBrand.Ink.copy(alpha = 0.14f)) }
+        drawPath(sheet, SuminekoBrand.Milk)
+        drawPath(sector(fanFrom, fanWide, hole, rim), SuminekoBrand.Latte)
         geometry.sectorOf(hoveredHit)?.let { (from, sweep) ->
             val isShape = hoveredHit is RadialHit.ShapeChoice
-            drawPath(sector(from, sweep, if (isShape) rim else hole, if (isShape) fanRim else rim), LinenBrand.SlateSoft)
+            drawPath(sector(from, sweep, if (isShape) rim else hole, if (isShape) fanRim else rim), SuminekoBrand.Latte)
         }
 
         // The ink lines
-        drawCircle(LinenBrand.Sumi, radius = rim.width / 2, center = c, style = edge)
-        drawCircle(LinenBrand.Sumi, radius = hole.width / 2, center = c, style = edge)
+        drawCircle(SuminekoBrand.Ink, radius = rim.width / 2, center = c, style = edge)
+        drawCircle(SuminekoBrand.Ink, radius = hole.width / 2, center = c, style = edge)
         val fan = Path().apply {
             val from = at(fanFrom, geometry.HOLE)
             val corner = at(fanFrom, geometry.FAN)
@@ -247,7 +247,7 @@ fun RadialToolPalette(
             arcTo(fanRim, fanFrom, fanWide, forceMoveTo = false)
             lineTo(to.x, to.y)
         }
-        drawPath(fan, LinenBrand.Sumi, style = edge)
+        drawPath(fan, SuminekoBrand.Ink, style = edge)
 
         // A stroke of the pen as it is set now
         val sample = Path().apply {
@@ -258,7 +258,7 @@ fun RadialToolPalette(
             quadraticTo(bend.x, bend.y, to.x, to.y)
         }
         val wide = strokeWidth.coerceIn(1.6.dp, 9.dp).toPx()
-        if (strokeColor.luminance() > 0.62f) drawPath(sample, LinenBrand.Sumi, style = Stroke(wide + line * 1.2f, cap = StrokeCap.Round))
+        if (strokeColor.luminance() > 0.62f) drawPath(sample, SuminekoBrand.Ink, style = Stroke(wide + line * 1.2f, cap = StrokeCap.Round))
         drawPath(sample, strokeColor, style = Stroke(wide, cap = StrokeCap.Round))
 
         // Tools, turned towards the middle or away from it
@@ -271,8 +271,8 @@ fun RadialToolPalette(
                     val frame = Size(r * 0.27f, r * 0.49f)
                     val corner = CornerRadius(r * 0.1f, r * 0.1f)
                     val from = Offset(spot.x - frame.width / 2, spot.y - frame.height / 2)
-                    drawRoundRect(LinenBrand.SlateSoft, from, frame, corner)
-                    drawRoundRect(LinenBrand.Slate, from, frame, corner, style = Stroke(line))
+                    drawRoundRect(SuminekoBrand.Latte, from, frame, corner)
+                    drawRoundRect(SuminekoBrand.Cocoa, from, frame, corner, style = Stroke(line))
                 }
             }
             val size = if ((hoveredHit as? RadialHit.ToolWedge)?.tool == tool) unit * 1.1f else unit
@@ -299,7 +299,7 @@ fun RadialToolPalette(
         geometry.SHAPES.forEachIndexed { i, kind ->
             val spot = at(geometry.shapeAngle(i), geometry.SHAPE_AT)
             val isHovered = (hoveredHit as? RadialHit.ShapeChoice)?.kind == kind
-            drawShapeIcon(kind, spot, r * if (isHovered) 0.108f else 0.096f, LinenBrand.Sumi, line)
+            drawShapeIcon(kind, spot, r * if (isHovered) 0.108f else 0.096f, SuminekoBrand.Ink, line)
         }
     }
 }

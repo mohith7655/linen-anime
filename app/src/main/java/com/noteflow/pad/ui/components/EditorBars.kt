@@ -72,10 +72,11 @@ object EditorBars {
     val SIDE = 10.dp
     val GAP = 8.dp
 
+    /** The bar across the top follows the theme, like the one of the library. The strip with the clock above it has its color. */
     val TOP_BAR_HEIGHT = 62.dp
 
-    /** The bar across the top is the same in both themes, and so is the strip with the clock above it. */
-    val TopBar = Color(0xFF101010)
+    /** The ink line along the lower edge of that bar. The tools stand on it. */
+    val TOP_BAR_LINE = 2.dp
 
     /** The second bar has a large pill and two small ones below it. Panels start in one of these rows too. */
     val HEIGHT = 48.dp
@@ -180,13 +181,26 @@ fun TopBar(
     tools: @Composable RowScope.() -> Unit,
     afterTools: @Composable () -> Unit,
     actions: @Composable RowScope.() -> Unit,
-) = CompositionLocalProvider(LocalContentColor provides Color.White) {
-    Row(modifier.fillMaxWidth().height(EditorBars.TOP_BAR_HEIGHT).background(EditorBars.TopBar).overPage()) {
+) = CompositionLocalProvider(LocalContentColor provides NoteFlowColors.TextPrimary) {
+    val bar = NoteFlowColors.ToolbarDark
+    val line = NoteFlowColors.CardBorder
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(EditorBars.TOP_BAR_HEIGHT)
+            .background(bar)
+            .drawWithContent {
+                drawContent()
+                val thick = EditorBars.TOP_BAR_LINE.toPx()
+                drawRect(line, Offset(0f, size.height - thick), Size(size.width, thick))
+            }
+            .overPage(),
+    ) {
         back()
         Row(Modifier.weight(1f).fillMaxHeight()) {
             Spacer(Modifier.width(sizes.start))
             val scroll = rememberScrollState()
-            Row(Modifier.weight(1f, fill = false).fillMaxHeight().fadesWhereMore(scroll).horizontalScroll(scroll), content = tools)
+            Row(Modifier.weight(1f, fill = false).fillMaxHeight().fadesWhereMore(scroll, bar).horizontalScroll(scroll), content = tools)
             afterTools()
         }
         actions()
@@ -194,17 +208,19 @@ fun TopBar(
     }
 }
 
-/** What scrolls fades into the bar at an edge behind which there is more. */
-private fun Modifier.fadesWhereMore(scroll: ScrollState): Modifier = drawWithContent {
+/** What scrolls fades into the [bar] at an edge behind which there is more. */
+private fun Modifier.fadesWhereMore(scroll: ScrollState, bar: Color): Modifier = drawWithContent {
     drawContent()
     val room = 22.dp.toPx()
+    // Not Color.Transparent, which is black and would leave a shadow on a light bar.
+    val nothing = bar.copy(alpha = 0f)
     val leftToRight = layoutDirection == LayoutDirection.Ltr
     if (if (leftToRight) scroll.canScrollBackward else scroll.canScrollForward) {
-        drawRect(Brush.horizontalGradient(listOf(EditorBars.TopBar, Color.Transparent), endX = room), size = Size(room, size.height))
+        drawRect(Brush.horizontalGradient(listOf(bar, nothing), endX = room), size = Size(room, size.height))
     }
     if (if (leftToRight) scroll.canScrollForward else scroll.canScrollBackward) {
         val from = size.width - room
-        drawRect(Brush.horizontalGradient(listOf(Color.Transparent, EditorBars.TopBar), startX = from, endX = size.width), Offset(from, 0f), Size(room, size.height))
+        drawRect(Brush.horizontalGradient(listOf(nothing, bar), startX = from, endX = size.width), Offset(from, 0f), Size(room, size.height))
     }
 }
 
@@ -220,6 +236,7 @@ fun ToolButton(
     modifier: Modifier = Modifier,
 ) {
     val inUse by animateFloatAsState(if (selected) 1f else 0f, spring(dampingRatio = 0.58f, stiffness = 420f), label = "tool_in_use")
+    val onDark = NoteFlowColors.isDark
     Canvas(
         modifier = modifier
             .width(width)
@@ -241,7 +258,7 @@ fun ToolButton(
             withTransform({
                 translate(tip.x, tip.y)
                 scale(dp, dp, pivot = Offset.Zero)
-            }) { drawBarTool(tool, inkColor, inUse, eraserMode) }
+            }) { drawBarTool(tool, inkColor, inUse, onDark, eraserMode) }
         }
     }
 }
@@ -260,6 +277,8 @@ fun InkOrbButton(
     modifier: Modifier = Modifier,
 ) {
     val inUse by animateFloatAsState(if (selected) 1f else 0f, tween(160), label = "color_in_use")
+    val onDark = NoteFlowColors.isDark
+    val ring = NoteFlowColors.AccentBlue
     Canvas(
         modifier = modifier
             .width(width)
@@ -275,7 +294,7 @@ fun InkOrbButton(
                 this.selected = selected
             },
     ) {
-        drawBarColor(Offset(size.width / 2f, COLORS_AT.toPx()), radius = 9.9.dp.toPx(), color, inUse)
+        drawBarColor(Offset(size.width / 2f, COLORS_AT.toPx()), radius = 9.9.dp.toPx(), color, inUse, ring, onDark)
     }
 }
 
@@ -289,7 +308,7 @@ fun TopBarButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     open: Boolean = false,
-    tint: Color = Color.White,
+    tint: Color = NoteFlowColors.TextPrimary,
     shift: Dp = 0.dp,
 ) {
     Box(
@@ -299,11 +318,11 @@ fun TopBarButton(
             // The icons stand below the middle, as the tools do.
             .padding(start = 1.dp, end = 1.dp, top = 15.dp, bottom = 5.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (open) Color(0xFF343434) else Color.Transparent)
+            .background(if (open) NoteFlowColors.AccentBlueSoft else Color.Transparent)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = label, tint = if (enabled) tint else Color(0xFF555555), modifier = Modifier.offset(x = shift).size(24.dp))
+        Icon(icon, contentDescription = label, tint = if (enabled) tint else NoteFlowColors.TextMuted.copy(alpha = 0.5f), modifier = Modifier.offset(x = shift).size(24.dp))
     }
 }
 
@@ -332,14 +351,14 @@ fun SecondBarToggleButton(
             modifier = Modifier
                 .size(TOGGLE_SIZE)
                 .clip(CircleShape)
-                .background(if (expanded) Color(0xFFE6E6E6) else Color(0xFF2A2A2A))
-                .border(1.dp, if (expanded) Color(0xFFE6E6E6) else Color(0xFF5E5E5E), CircleShape),
+                .background(if (expanded) NoteFlowColors.TextPrimary else NoteFlowColors.CardBg)
+                .border(1.dp, if (expanded) NoteFlowColors.TextPrimary else NoteFlowColors.TextMuted, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = if (expanded) LinenIcons.ChevronUp else LinenIcons.ChevronDown,
                 contentDescription = if (expanded) "Hide second bar" else "Show second bar",
-                tint = if (expanded) EditorBars.TopBar else Color.White,
+                tint = if (expanded) NoteFlowColors.ToolbarDark else NoteFlowColors.TextPrimary,
                 modifier = Modifier.size(14.dp),
             )
         }
@@ -372,7 +391,7 @@ fun FloatingPill(
 }
 
 /**
- * Switches converting on and off, with the page button, the font and other options one tap away. In a slate frame while on,
+ * Switches converting on and off, with the page button, the font and other options one tap away. In a cocoa frame while on,
  * crossed out while off. The wand waves while handwriting is being read.
  */
 @Composable

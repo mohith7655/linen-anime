@@ -31,9 +31,9 @@ import androidx.compose.ui.unit.sp
 import com.noteflow.pad.model.AspectRatioOption
 import com.noteflow.pad.model.PaperColor
 import com.noteflow.pad.model.PaperTemplate
-import com.noteflow.pad.ui.theme.LinenBrand
 import com.noteflow.pad.ui.theme.NoteFlowColors
 import com.noteflow.pad.ui.theme.NoteFlowFonts
+import com.noteflow.pad.ui.theme.SuminekoBrand
 
 // What a page looks like: its color, its pattern and its size. The same choices for a new note, a notebook and a single page.
 
@@ -55,7 +55,7 @@ fun PaperColorChoices(selected: PaperColor, onSelect: (PaperColor) -> Unit, modi
                     Modifier
                         .size(17.dp)
                         .background(Color(color.bgArgb), CircleShape)
-                        .border(1.5.dp, LinenBrand.Sumi, CircleShape),
+                        .border(1.5.dp, SuminekoBrand.Ink, CircleShape),
                 )
                 Spacer(Modifier.width(7.dp))
                 ChoiceLabel(color.label, chosen)
@@ -163,7 +163,7 @@ fun MiniPaperPreview(
         modifier = modifier
             .clip(RoundedCornerShape(5.dp))
             .background(Color(paperColor.bgArgb))
-            .border(1.5.dp, LinenBrand.Sumi.copy(alpha = 0.6f), RoundedCornerShape(5.dp))
+            .border(1.5.dp, SuminekoBrand.Ink.copy(alpha = 0.6f), RoundedCornerShape(5.dp))
             .padding(3.dp)
             .fillMaxSize(),
     ) {

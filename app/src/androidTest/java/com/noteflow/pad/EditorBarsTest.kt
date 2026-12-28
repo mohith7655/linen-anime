@@ -13,6 +13,8 @@ import com.noteflow.pad.model.PaperColor
 import com.noteflow.pad.model.PaperTemplate
 import com.noteflow.pad.model.UserPrefs
 import com.noteflow.pad.ui.components.EditorBars
+import com.noteflow.pad.ui.theme.DarkSuminekoPalette
+import com.noteflow.pad.ui.theme.LightSuminekoPalette
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -49,9 +51,9 @@ class EditorBarsTest {
     private fun EditorHarness.secondBarIsHidden() = shows("Show second bar", false) && !shows("Zoom in", false) && !shows("Manage pages", false)
     private fun EditorHarness.ink() = onMain { canvas.pages.sumOf { it.content.strokes.size } }
 
-    private fun oneBarFromEdgeToEdge(portrait: Boolean) {
+    private fun oneBarFromEdgeToEdge(portrait: Boolean, dark: Boolean) {
         EditorHarness().use { h ->
-            h.open(note(2), listOf(page(0), page(1)), portrait = portrait)
+            h.open(note(2), listOf(page(0), page(1)), portrait = portrait, theme = if (dark) AppThemeMode.DARK else AppThemeMode.LIGHT)
             val top = h.onMain { IntArray(2).also(h.canvas::getLocationOnScreen)[1] }
             val bar = Rect(0, top, h.onMain { h.canvas.width }, top + (EditorBars.TOP_BAR_HEIGHT.value * h.density).toInt())
             val controls = h.labels().filter { (_, r) -> !r.isEmpty && r.centerY() in bar.top..bar.bottom }.sortedBy { it.second.left }
@@ -63,23 +65,26 @@ class EditorBarsTest {
             for ((a, b) in controls.zipWithNext()) assertTrue("${a.first} ${a.second} lies over ${b.first} ${b.second}", a.second.right <= b.second.left + 1)
             assertTrue("the second bar is hidden at first", h.secondBarIsHidden())
 
-            // The bar is one flat color from the left edge of the screen to the right one.
+            // The bar is one flat color from the left edge of the screen to the right one, with an ink line below it.
             val shot = h.inst.uiAutomation.takeScreenshot()
-            val color = EditorBars.TopBar.toArgb()
+            val color = (if (dark) DarkSuminekoPalette else LightSuminekoPalette).topBarBg.toArgb()
+            val line = (if (dark) DarkSuminekoPalette else LightSuminekoPalette).cardBorder.toArgb()
+            val aboveLine = bar.bottom - (EditorBars.TOP_BAR_LINE.value * h.density).toInt() - 3
             // Along its lower edge the tools stand in the middle.
             val free = listOf(0, 3, bar.right - 4, bar.right - 1)
-            for ((y, places) in listOf(bar.top + 2 to free + bar.width() / 3, bar.bottom - 3 to free)) for (x in places) {
+            for ((y, places) in listOf(bar.top + 2 to free + bar.width() / 3, aboveLine to free)) for (x in places) {
                 assertEquals("at $x, $y", Integer.toHexString(color), Integer.toHexString(shot.getPixel(x, y)))
             }
-            h.screenshot(if (portrait) "bars-top-portrait" else "bars-top-landscape")
+            for (x in free) assertEquals("the line at $x", Integer.toHexString(line), Integer.toHexString(shot.getPixel(x, bar.bottom - 2)))
+            h.screenshot(if (portrait) "bars-top-portrait" else "bars-top-landscape-dark")
         }
     }
 
     @Test
-    fun theTopBarGoesFromEdgeToEdgeInPortrait() = oneBarFromEdgeToEdge(portrait = true)
+    fun theTopBarGoesFromEdgeToEdgeInPortrait() = oneBarFromEdgeToEdge(portrait = true, dark = false)
 
     @Test
-    fun theTopBarGoesFromEdgeToEdgeInLandscape() = oneBarFromEdgeToEdge(portrait = false)
+    fun theTopBarGoesFromEdgeToEdgeInLandscapeInTheDarkTheme() = oneBarFromEdgeToEdge(portrait = false, dark = true)
 
     @Test
     fun aDoubleTapShowsAndHidesTheSecondBar() {
@@ -115,22 +120,6 @@ class EditorBarsTest {
                 h.doubleTap(x, y)
                 assertTrue("$what: shown", h.secondBarShows())
                 h.screenshot("bars-second-${if (dark) "dark-landscape" else "light"}-${if (full) "full" else "page"}")
-
-                // A locked page ignores a finger that would move it, but not a double tap. No finger could pull it down from under
-                // the bars, so it makes room for them by itself.
-                h.click("Lock zoom")
-                h.settle(500)
-                fun pageTop() = h.screen(0f, 0f).second
-                assertTrue("$what, locked: the page begins at ${pageTop()}, below the bars", pageTop() >= h.placeOf("Next page").bottom)
-                h.doubleTap(x, y)
-                assertTrue("$what, locked: hidden", h.secondBarIsHidden())
-                h.settle(500)
-                val topBar = h.placeOf("Pen").top + EditorBars.TOP_BAR_HEIGHT.value * h.density
-                assertTrue("$what, locked: the page is back up at ${pageTop()}, below $topBar", pageTop() in topBar - 2f..topBar + 14f * h.density)
-                h.doubleTap(x, y)
-                assertTrue("$what, locked: shown", h.shows("Unlock zoom", false))
-                h.screenshot("bars-second-${if (dark) "dark-landscape" else "light"}-${if (full) "full" else "page"}-locked")
-                h.click("Unlock zoom")
                 h.doubleTap(x, y)
                 assertTrue("$what: hidden again", h.secondBarIsHidden())
                 assertEquals(0, h.ink())
@@ -223,7 +212,7 @@ class EditorBarsTest {
                 return Rect(places.first()).apply { places.forEach(::union) }
             }
             val big = assertInRow(listOf("Back", "Manage pages", "Undo", "Redo", "Add page", "Share or export", "Beautify as I write", "Beautify options", "More options"))
-            val small = assertInRow(listOf("Lock zoom", "Zoom out", "Zoom in", "Reset zoom", "Full screen"))
+            val small = assertInRow(listOf("Lock canvas", "Zoom out", "Zoom in", "Reset zoom", "Full screen"))
             assertTrue("the big pill $big is below the top bar, which ends at $topBar", big.top >= topBar)
             assertTrue("and the zoom $small below that", small.top >= big.bottom)
             assertTrue("both on the left", big.left < 40f * h.density && small.left < 40f * h.density)
@@ -278,7 +267,7 @@ class EditorBarsTest {
             h.settle(900)
             h.showSecondBar()
             assertInside("Hide second bar")
-            for (label in listOf("Zoom in", "Lock zoom")) assertInside(label)
+            for (label in listOf("Zoom in", "Lock canvas")) assertInside(label)
             h.screenshot("bars-narrow-second")
         }
     }

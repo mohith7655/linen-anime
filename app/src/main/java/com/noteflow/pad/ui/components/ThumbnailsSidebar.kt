@@ -64,9 +64,9 @@ import com.noteflow.pad.model.NotebookChapters
 import com.noteflow.pad.model.PageData
 import com.noteflow.pad.model.PaperColor
 import com.noteflow.pad.model.PaperTemplate
-import com.noteflow.pad.ui.theme.LinenBrand
 import com.noteflow.pad.ui.theme.NoteFlowColors
 import com.noteflow.pad.ui.theme.NoteFlowFonts
+import com.noteflow.pad.ui.theme.SuminekoBrand
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -494,11 +494,11 @@ private fun ThumbnailPageCard(
     // What lies on the page goes by its paper, not by the theme.
     val paper = PaperColor.fromId(page.paperColor)
     val onBlack = paper == PaperColor.BLACK
-    val ink = if (onBlack) LinenBrand.Chalk else LinenBrand.Sumi
+    val ink = if (onBlack) SuminekoBrand.Foam else SuminekoBrand.Ink
     val inkLine = ink.copy(alpha = 0.6f)
-    val sheet = (if (onBlack) LinenBrand.NightCard else LinenBrand.Paper).copy(alpha = 0.92f)
-    val slate = if (onBlack) LinenBrand.SlateNight else LinenBrand.Slate
-    val softSlate = if (onBlack) LinenBrand.SlateNightSoft else LinenBrand.SlateSoft
+    val sheet = (if (onBlack) SuminekoBrand.Cacao else SuminekoBrand.Milk).copy(alpha = 0.92f)
+    val accent = if (onBlack) SuminekoBrand.Caramel else SuminekoBrand.Cocoa
+    val softAccent = if (onBlack) SuminekoBrand.Ember else SuminekoBrand.Latte
 
     val shape = RoundedCornerShape(10.dp)
     Column(
@@ -585,9 +585,9 @@ private fun ThumbnailPageCard(
                     PageBadge(
                         icon = if (isBookmarked) LinenIcons.Bookmarked else LinenIcons.Bookmark,
                         label = if (isBookmarked) "Remove bookmark" else "Bookmark page",
-                        tint = if (isBookmarked) slate else ink.copy(alpha = 0.55f),
-                        fill = if (isBookmarked) softSlate else Color.Transparent,
-                        line = if (isBookmarked) slate else Color.Transparent,
+                        tint = if (isBookmarked) accent else ink.copy(alpha = 0.55f),
+                        fill = if (isBookmarked) softAccent else Color.Transparent,
+                        line = if (isBookmarked) accent else Color.Transparent,
                         onClick = onToggleBookmark,
                         modifier = Modifier.align(Alignment.TopEnd).padding(5.dp),
                     )
