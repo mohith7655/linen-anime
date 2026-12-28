@@ -370,13 +370,13 @@ fn textFields(a: Allocator, old: []const Field, t: Text) ![]const Field {
     return f;
 }
 
-pub fn emptyContent(a: Allocator, aspect: []const u8, chapter_id: ?[]const u8, chapter_title: ?[]const u8) ![]const u8 {
+pub fn emptyContent(a: Allocator, aspect: []const u8, chapter_id: ?[]const u8, chapter_title: ?[]const u8, unlimited: bool) ![]const u8 {
     var f: []const Field = &.{
         .{ .key = "strokes", .raw = "[]" },
         .{ .key = "texts", .raw = "[]" },
         .{ .key = "shapes", .raw = "[]" },
         .{ .key = "images", .raw = "[]" },
-        .{ .key = "unlimitedCanvas", .raw = "false" },
+        .{ .key = "unlimitedCanvas", .raw = if (unlimited) "true" else "false" },
     };
     f = try setField(a, f, "aspectRatio", try str(a, aspect));
     if (chapter_id) |c| {
@@ -540,4 +540,14 @@ test "ids match those of the tablet" {
     defer arena.deinit();
     // UUID.nameUUIDFromBytes("hello".toByteArray())
     try testing.expectEqualStrings("5d41402a-bc4b-3a76-b971-9d911017c592", try namedId(arena.allocator(), "hello"));
+}
+
+test "a new unlimited canvas is one for the tablet too" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const k = try parseContent(a, try emptyContent(a, "a4", "c1", "Waves", true));
+    try std.testing.expect(k.unlimitedCanvas);
+    try std.testing.expectEqualStrings("c1", k.chapterId.?);
+    try std.testing.expect(!(try parseContent(a, try emptyContent(a, "a4", null, null, false))).unlimitedCanvas);
 }

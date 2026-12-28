@@ -48,6 +48,8 @@ const icons = struct {
     const down = "M7 10 L12 15 L17 10";
     const bolt = "M13 3 L5 14 H11 L10 21 L19 10 H13 Z";
     const move = "M12 4 V20 M4 12 H20 M12 4 L9.5 6.5 M12 4 L14.5 6.5 M12 20 L9.5 17.5 M12 20 L14.5 17.5 M4 12 L6.5 9.5 M4 12 L6.5 14.5 M20 12 L17.5 9.5 M20 12 L17.5 14.5";
+    const expand = "M14.5 4 H20 V9.5 M20 4 L13.2 10.8 M9.5 20 H4 V14.5 M4 20 L10.8 13.2";
+    const collapse = "M19.5 10 H14 V4.5 M14 10 L20.5 3.5 M4.5 14 H10 V19.5 M10 14 L3.5 20.5";
     const note = "M6 3 H18 V21 H6 Z M9 8 H15 M9 12 H15 M9 16 H12";
     const book = "M6 4 H19 V20 H6 C4.9 20 4 19.1 4 18 V6 C4 4.9 4.9 4 6 4 Z M8 4 V20";
     const school = "M2 9 L12 4 L22 9 L12 14 Z M6 11.5 V16 C8 18.5 16 18.5 18 16 V11.5";
@@ -113,6 +115,9 @@ const Action = union(enum) {
     zoom: f32,
     sidebar,
     add_page,
+    add_canvas,
+    maximize: []const u8,
+    leave_full,
     delete_page: []const u8,
     go_page: usize,
     grab_text,
@@ -152,6 +157,8 @@ const Leaf = struct {
     page: model.Page,
     content: model.Content,
     size: model.Size,
+    /// What is shown of it among the other pages, and at the moment.
+    home: Rect,
     view: Rect,
     /// Where it was painted last.
     box: Rect = .{ .x = 0, .y = 0, .w = 1, .h = 1 },
@@ -190,6 +197,11 @@ const Doc = struct {
     side_scroll: f32 = 0,
     side_height: f32 = 0,
     current: usize = 0,
+    /// The unlimited canvas that has the whole window, what is at its top left corner, and how large a page unit is.
+    full: ?[]const u8 = null,
+    pan_x: f32 = 0,
+    pan_y: f32 = 0,
+    full_scale: f32 = 1,
     typing: ?Typing = null,
     undo: std.ArrayListUnmanaged(Undo) = .{},
     redo: std.ArrayListUnmanaged(Undo) = .{},
@@ -197,7 +209,7 @@ const Doc = struct {
     unsent: bool = false,
 };
 
-const Drag = union(enum) { none, select, field, text: struct { dx: f32, dy: f32 } };
+const Drag = union(enum) { none, select, field, text: struct { dx: f32, dy: f32 }, pan: struct { mx: f32, my: f32, x: f32, y: f32, moved: bool = false } };
 
 const App = struct {
     hwnd: c.HWND = null,
@@ -481,7 +493,8 @@ const App = struct {
         const own = try model.dupe(a, page);
         const content = try model.parseContent(a, own.content);
         const size = model.pageSize(own.aspectRatio orelse content.aspectRatio orelse note.aspectRatio);
-        return .{ .arena = arena, .page = own, .content = content, .size = size, .view = render.viewport(&x.g, a, content, size) };
+        const view = render.viewport(&x.g, a, content, size);
+        return .{ .arena = arena, .page = own, .content = content, .size = size, .home = view, .view = view };
     }
     fn freeLeaf(l: Leaf) void {
         l.arena.deinit();
@@ -939,7 +952,7 @@ const App = struct {
             break :blk x.store.loadPage(a, d.note.id, ty.page_id) catch |e| {
                 if (e != error.FileNotFound) return e;
                 // The page was deleted on another device. What is being typed gets a new one.
-                const id = try x.insertPage(d.leaves.items.len -| 1);
+                const id = try x.insertPage(d.leaves.items.len -| 1, false);
                 ty.page_id = try a.dupe(u8, id);
                 break :blk try x.store.loadPage(a, d.note.id, ty.page_id);
             };
@@ -1019,7 +1032,7 @@ const App = struct {
             try x.saveTypingOrFail();
             x.dropTyping();
             const next_empty = at + 1 < d.leaves.items.len and isEmpty(d.leaves.items[at + 1].content);
-            const id = if (next_empty) d.leaves.items[at + 1].page.id else try x.insertPage(at);
+            const id = if (next_empty) d.leaves.items[at + 1].page.id else try x.insertPage(at, false);
             const q = x.leaf(id) orelse return;
             try x.beginNew(q, item.x, firstLine(q, font, size));
             const next = &d.typing.?;
@@ -1110,7 +1123,7 @@ const App = struct {
         var y = firstLine(l, font, size);
         if (used) |b| y = onRule(l, @max(y, b.y + b.h + font.ascent * size + 14));
         if (y > l.size.h - 60 and !l.content.unlimitedCanvas) {
-            const id = if (d.current + 1 < d.leaves.items.len and isEmpty(d.leaves.items[d.current + 1].content)) d.leaves.items[d.current + 1].page.id else try x.insertPage(d.current);
+            const id = if (d.current + 1 < d.leaves.items.len and isEmpty(d.leaves.items[d.current + 1].content)) d.leaves.items[d.current + 1].page.id else try x.insertPage(d.current, false);
             l = x.leaf(id) orelse return;
             y = firstLine(l, font, size);
         }
@@ -1143,6 +1156,12 @@ const App = struct {
         const s = l.scale();
         const at = lay.at(ty.edit.caret);
         const y = l.box.y + (ty.item.baselineY - fontOf(ty).ascent * render.textSize(ty.item) + at.y - l.view.y) * s;
+        if (x.fullLeaf() != null) {
+            const cx = l.box.x + (ty.item.x + at.x - l.view.x) * s;
+            const dx = if (cx < 40) cx - 120 else if (cx > x.vw - 40) cx - x.vw + 160 else 0;
+            const dy = if (y < bar_h + 20) y - bar_h - 60 else if (y + at.h * s > x.vh - 30) y + at.h * s - x.vh + 90 else 0;
+            return x.pan(dx, dy);
+        }
         if (y < bar_h + 20) d.scroll += y - bar_h - 60;
         if (y + at.h * s > x.vh - 30) d.scroll += y + at.h * s - x.vh + 90;
         d.scroll = @max(0, d.scroll);
@@ -1161,6 +1180,9 @@ const App = struct {
         const to = if (back) &d.redo else &d.undo;
         const u = from.pop() orelse return;
         if (x.leaf(u.page_id) == null) return;
+        if (d.full) |id| if (!eql(u8, id, u.page_id)) {
+            d.full = null;
+        };
         try x.storePage(u.page_id, u.text_id, if (back) u.before else u.after);
         try to.append(d.arena.allocator(), u);
         const l = x.leaf(u.page_id) orelse return;
@@ -1179,7 +1201,7 @@ const App = struct {
     // ------------------------------------------------------------ editor: pages
 
     /// A new page after the last one of the same chapter. Returns its id.
-    fn insertPage(x: *App, after: usize) ![]const u8 {
+    fn insertPage(x: *App, after: usize, unlimited: bool) ![]const u8 {
         const d = x.doc.?;
         const a = d.arena.allocator();
         var tmp = std.heap.ArenaAllocator.init(gpa);
@@ -1199,7 +1221,7 @@ const App = struct {
             .paperColor = if (like) |p| p.paperColor else d.note.paperColor,
             .aspectRatio = ratio,
             .updatedAt = now(),
-            .content = try model.emptyContent(tmp.allocator(), ratio, content.chapterId, content.chapterTitle),
+            .content = try model.emptyContent(tmp.allocator(), ratio, content.chapterId, content.chapterTitle, unlimited),
         });
         try x.renumber(pages[at..], at + 1);
         try x.storeNote();
@@ -1215,7 +1237,7 @@ const App = struct {
         };
     }
 
-    fn addPage(x: *App) !void {
+    fn addPage(x: *App, unlimited: bool) !void {
         const d = x.doc.?;
         x.endTyping();
         // After the chapter that is open, which without chapters is the end
@@ -1225,8 +1247,72 @@ const App = struct {
             const same = if (l.content.chapterId) |k| chapter != null and eql(u8, k, chapter.?) else chapter == null;
             if (same) at = i;
         }
-        const id = try x.insertPage(at);
+        const id = try x.insertPage(at, unlimited);
         for (d.leaves.items, 0..) |l, i| if (eql(u8, l.page.id, id)) x.goTo(i);
+        if (unlimited) try x.maximize(id);
+    }
+
+    // Among the other pages an unlimited canvas is a page that shows all of it. Maximized it has the whole window and no edges.
+
+    const usual_scale: f32 = 860.0 / 1240.0;
+
+    fn fullLeaf(x: *App) ?*Leaf {
+        const d = x.doc orelse return null;
+        const l = x.leaf(d.full orelse return null) orelse return null;
+        return if (l.content.unlimitedCanvas) l else null;
+    }
+
+    fn maximize(x: *App, id: []const u8) !void {
+        const d = x.doc.?;
+        x.endTyping();
+        for (d.leaves.items, 0..) |l, i| if (eql(u8, l.page.id, id)) {
+            d.current = i;
+            d.full = try d.arena.allocator().dupe(u8, id);
+            x.wholeCanvas();
+        };
+    }
+
+    /// An empty canvas starts like a page. Otherwise everything on it can be seen.
+    fn wholeCanvas(x: *App) void {
+        const d = x.doc.?;
+        const l = x.fullLeaf() orelse return;
+        const high = x.vh - bar_h;
+        const h = l.home;
+        const page = h.x == 0 and h.y == 0 and h.w == l.size.w;
+        d.full_scale = if (page) usual_scale else std.math.clamp(@min(x.vw / h.w, high / h.h), 0.17, usual_scale);
+        d.pan_x = h.x + h.w / 2 - x.vw / d.full_scale / 2;
+        d.pan_y = if (page) -30 else h.y + h.h / 2 - high / d.full_scale / 2;
+    }
+
+    fn leaveFull(x: *App) void {
+        const d = x.doc.?;
+        x.endTyping();
+        d.full = null;
+        x.goTo(d.current);
+    }
+
+    fn pan(x: *App, dx: f32, dy: f32) void {
+        const d = x.doc.?;
+        d.pan_x = std.math.clamp(d.pan_x + dx / d.full_scale, -100_000, 100_000);
+        d.pan_y = std.math.clamp(d.pan_y + dy / d.full_scale, -100_000, 100_000);
+    }
+
+    /// Painted in tiles that stay the same while the canvas is moved.
+    fn paintFull(x: *App, v: Canvas, l: *const Leaf, hide: ?[]const u8) !void {
+        const tile: f32 = 1024;
+        const px = l.scale() * x.scale;
+        const ox = @round(l.view.x * px);
+        const oy = @round(l.view.y * px);
+        var iy = @floor(oy / tile);
+        while (iy * tile < oy + l.box.h * x.scale) : (iy += 1) {
+            var ix = @floor(ox / tile);
+            while (ix * tile < ox + l.box.w * x.scale) : (ix += 1) {
+                var part = l.*;
+                part.view = .{ .x = ix * tile / px, .y = iy * tile / px, .w = tile / px, .h = tile / px };
+                const r = Rect{ .x = l.box.x + (ix * tile - ox) / x.scale, .y = l.box.y + (iy * tile - oy) / x.scale, .w = tile / x.scale, .h = tile / x.scale };
+                try x.picture(v, try std.fmt.allocPrint(v.a, "full {s} {d} {d} {d}", .{ l.page.id, px, ix, iy }), @bitCast(l.page.updatedAt), r, part, hide);
+            }
+        }
     }
 
     fn goTo(x: *App, i: usize) void {
@@ -1251,12 +1337,22 @@ const App = struct {
     const side_w: f32 = 168;
 
     fn sideWidth(x: *App) f32 {
-        return if (x.set.sidebar and x.vw > 700) side_w else 0;
+        return if (x.set.sidebar and x.vw > 700 and x.fullLeaf() == null) side_w else 0;
     }
 
     /// Gives every page its place on the screen.
     fn arrange(x: *App) void {
         const d = x.doc.?;
+        for (d.leaves.items) |*l| l.view = l.home;
+        if (x.fullLeaf()) |full| {
+            for (d.leaves.items) |*l| l.box = .{ .x = -1e6, .y = -1e6, .w = 1, .h = 1 };
+            // On whole pixels, so that ink stays sharp
+            const px = d.full_scale * x.scale;
+            full.box = .{ .x = 0, .y = bar_h, .w = x.vw, .h = x.vh - bar_h };
+            full.view = .{ .x = @round(d.pan_x * px) / px, .y = @round(d.pan_y * px) / px, .w = x.vw / d.full_scale, .h = (x.vh - bar_h) / d.full_scale };
+            return;
+        }
+        d.full = null;
         const left = x.sideWidth();
         const room = x.vw - left;
         var y = bar_h + 38 - d.scroll;
@@ -1277,6 +1373,22 @@ const App = struct {
         const t = x.t;
         if (d.revision != x.store.revision.load(.monotonic)) x.reload() catch {};
         x.arrange();
+        if (x.fullLeaf()) |l| {
+            const ty: ?*Typing = if (d.typing) |*q| q else null;
+            const here = ty != null and eql(u8, ty.?.page_id, l.page.id);
+            v.clip(l.box);
+            try x.paintFull(v, l, if (here) ty.?.item.id else null);
+            if (ty == null) {
+                const hint = "Click to type  ·  Drag or scroll to move  ·  Ctrl + wheel to zoom  ·  Home shows everything";
+                const style = Canvas.Style{ .size = 12.5, .weight = 500 };
+                const r = Rect{ .x = 14, .y = x.vh - 42, .w = @min(v.textWidth(hint, style) + 30, x.vw - 28), .h = 28 };
+                v.fillRound(r, 14, gfx.faded(t.card, 0.92));
+                _ = v.text(.{ .x = r.x + 14, .y = r.y, .w = r.w - 14, .h = r.h }, hint, t.muted, style);
+            }
+            if (here) try x.paintTyping(v, ty.?, l);
+            v.unclip();
+            return x.paintBar(v);
+        }
         const max = @max(0, d.height - (x.vh - bar_h));
         if (d.scroll > max) {
             d.scroll = max;
@@ -1288,7 +1400,9 @@ const App = struct {
             if (l.box.y > x.vh or l.box.y + l.box.h < bar_h) continue;
             if (typing == null and l.box.y < bar_h + (x.vh - bar_h) / 2) d.current = i;
             const label = if (l.content.chapterId != null) try std.fmt.allocPrint(v.a, "{s}  ·  Page {d}", .{ l.content.chapterTitle orelse "Untitled Chapter", i + 1 }) else try std.fmt.allocPrint(v.a, "Page {d}", .{i + 1});
-            _ = v.text(.{ .x = l.box.x, .y = l.box.y - 28, .w = l.box.w, .h = 24 }, label, t.muted, .{ .face = .label, .size = 11.5, .weight = 500 });
+            const words = if (l.content.unlimitedCanvas) try std.fmt.allocPrint(v.a, "{s}  ·  Unlimited canvas", .{label}) else label;
+            if (l.content.unlimitedCanvas) x.button(v, .{ .x = @min(l.box.x + l.box.w, x.vw - 16) - 116, .y = l.box.y - 34, .w = 116, .h = 29 }, icons.expand, "Maximize", .card, .{ .maximize = l.page.id });
+            _ = v.text(.{ .x = l.box.x, .y = l.box.y - 28, .w = l.box.w - if (l.content.unlimitedCanvas) @as(f32, 124) else 0, .h = 24 }, words, t.muted, .{ .face = .label, .size = 11.5, .weight = 500 });
             v.fill(.{ .x = l.box.x + 4, .y = l.box.y + 5, .w = l.box.w, .h = l.box.h }, t.shadow);
             const here = typing != null and eql(u8, typing.?.page_id, l.page.id);
             try x.picture(v, l.page.id, @bitCast(l.page.updatedAt), l.box, l.*, if (here) typing.?.item.id else null);
@@ -1297,8 +1411,9 @@ const App = struct {
         }
         if (d.leaves.items.len > 0) {
             const last = d.leaves.items[d.leaves.items.len - 1].box;
-            const r = Rect{ .x = last.x + last.w / 2 - 65, .y = last.y + last.h + 24, .w = 130, .h = 40 };
+            const r = Rect{ .x = last.x + last.w / 2 - 170, .y = last.y + last.h + 24, .w = 130, .h = 40 };
             x.button(v, r, icons.plus, "Add page", .card, .add_page);
+            x.button(v, .{ .x = r.x + 138, .y = r.y, .w = 202, .h = 40 }, icons.expand, "Add unlimited canvas", .card, .add_canvas);
         }
         v.unclip();
         x.scrollThumb(v, x.vw, bar_h, x.vh - bar_h, d.height, d.scroll);
@@ -1346,11 +1461,11 @@ const App = struct {
     fn paintSide(x: *App, v: Canvas) !void {
         const d = x.doc.?;
         const t = x.t;
-        const area = Rect{ .x = 0, .y = bar_h, .w = side_w, .h = x.vh - bar_h };
-        v.fill(area, t.bar);
+        const below: f32 = 88;
+        const area = Rect{ .x = 0, .y = bar_h, .w = side_w, .h = x.vh - bar_h - below };
+        v.fill(.{ .x = 0, .y = bar_h, .w = side_w, .h = x.vh }, t.bar);
         v.fill(.{ .x = side_w - 1, .y = bar_h, .w = 1, .h = x.vh }, t.line);
         v.clip(area);
-        defer v.unclip();
         var y = bar_h + 14 - d.side_scroll;
         const start = y;
         var chapter: []const u8 = "";
@@ -1382,6 +1497,13 @@ const App = struct {
             z.r.h = @max(0, z.r.y + z.r.h - bar_h);
             z.r.y = bar_h;
         };
+        // Always in reach, however many pages there are
+        v.unclip();
+        y = x.vh - below;
+        x.zone(.{ .x = 0, .y = y, .w = side_w, .h = below }, .none);
+        v.fill(.{ .x = 0, .y = y, .w = side_w, .h = 1 }, t.line);
+        x.button(v, .{ .x = 10, .y = y + 9, .w = side_w - 20, .h = 32 }, icons.plus, "Add page", .quiet, .add_page);
+        x.button(v, .{ .x = 10, .y = y + 47, .w = side_w - 20, .h = 32 }, icons.expand, "Add canvas", .quiet, .add_canvas);
     }
 
     fn paintBar(x: *App, v: Canvas) void {
@@ -1393,7 +1515,7 @@ const App = struct {
         x.zone(.{ .x = 0, .y = 0, .w = x.vw, .h = bar_h }, .none);
         const y: f32 = 12;
         x.button(v, .{ .x = 10, .y = y, .w = 38, .h = 36 }, icons.back, "", .quiet, .back);
-        x.button(v, .{ .x = 50, .y = y, .w = 38, .h = 36 }, icons.sidebar, "", if (x.set.sidebar) .on else .quiet, .sidebar);
+        if (x.fullLeaf() != null) x.button(v, .{ .x = 50, .y = y, .w = 38, .h = 36 }, icons.collapse, "", .on, .leave_full) else x.button(v, .{ .x = 50, .y = y, .w = 38, .h = 36 }, icons.sidebar, "", if (x.set.sidebar) .on else .quiet, .sidebar);
 
         const paper = if (d.leaves.items.len > 0) d.leaves.items[d.current].page.paperColor else d.note.paperColor;
         const ty: ?*Typing = if (d.typing) |*q| q else null;
@@ -1407,7 +1529,7 @@ const App = struct {
         right -= 90;
         if (x.vw > 1080) {
             x.button(v, .{ .x = right - 32, .y = y, .w = 32, .h = 36 }, icons.plus, "", .quiet, .{ .zoom = 1.15 });
-            _ = v.text(.{ .x = right - 80, .y = y, .w = 48, .h = 36 }, std.fmt.allocPrint(v.a, "{d:.0}%", .{x.set.zoom * 100}) catch "", t.soft, .{ .face = .label, .size = 12, .weight = 500, .at = .center });
+            _ = v.text(.{ .x = right - 80, .y = y, .w = 48, .h = 36 }, std.fmt.allocPrint(v.a, "{d:.0}%", .{x.zoom() * 100}) catch "", t.soft, .{ .face = .label, .size = 12, .weight = 500, .at = .center });
             x.button(v, .{ .x = right - 112, .y = y, .w = 32, .h = 36 }, icons.minus, "", .quiet, .{ .zoom = 1.0 / 1.15 });
             right -= 122;
         }
@@ -1697,12 +1819,15 @@ const App = struct {
                 };
                 x.saveSettings();
             },
-            .zoom => |by| x.zoomBy(by, x.vh / 2),
+            .zoom => |by| x.zoomBy(by, x.vw / 2, x.vh / 2),
             .sidebar => {
                 x.set.sidebar = !x.set.sidebar;
                 x.saveSettings();
             },
-            .add_page => try x.addPage(),
+            .add_page => try x.addPage(false),
+            .add_canvas => try x.addPage(true),
+            .maximize => |id| try x.maximize(id),
+            .leave_full => x.leaveFull(),
             .go_page => |i| {
                 x.endTyping();
                 x.goTo(i);
@@ -1828,15 +1953,27 @@ const App = struct {
     fn createNote(x: *App, name: []const u8, template: []const u8, paper: []const u8, book: ?[]const u8, single: bool) !void {
         const a = x.frame.allocator();
         const id = try model.ownId(a, x.profile().id);
-        try x.store.savePage(id, .{ .id = try model.newId(a), .paperTemplate = template, .paperColor = paper, .aspectRatio = "a4", .updatedAt = now(), .content = try model.emptyContent(a, "a4", null, null) });
+        try x.store.savePage(id, .{ .id = try model.newId(a), .paperTemplate = template, .paperColor = paper, .aspectRatio = "a4", .updatedAt = now(), .content = try model.emptyContent(a, "a4", null, null, false) });
         try x.store.putNote(.{ .id = id, .notebookId = book, .title = name, .paperTemplate = template, .paperColor = paper, .createdAt = now(), .updatedAt = now(), .singlePageNote = single });
         try x.openNote(id);
         x.doc.?.unsent = true;
         try x.beginBelow();
     }
 
-    fn zoomBy(x: *App, by: f32, around: f32) void {
+    fn zoom(x: *App) f32 {
+        return if (x.fullLeaf() != null) x.doc.?.full_scale / usual_scale else x.set.zoom;
+    }
+
+    /// What is at this place of the window stays there.
+    fn zoomBy(x: *App, by: f32, across: f32, around: f32) void {
         const d = x.doc orelse return;
+        if (x.fullLeaf() != null) {
+            const s = std.math.clamp(@round(x.zoom() * by * 100) / 100, 0.25, 3.5) * usual_scale;
+            d.pan_x += across / d.full_scale - across / s;
+            d.pan_y += (around - bar_h) / d.full_scale - (around - bar_h) / s;
+            d.full_scale = s;
+            return;
+        }
         const old = x.set.zoom;
         x.set.zoom = std.math.clamp(@round(old * by * 100) / 100, 0.4, 3);
         const mid = around - bar_h;
@@ -1965,6 +2102,10 @@ const App = struct {
                 x.drag = .select;
                 return;
             }
+            if (x.fullLeaf() != null) {
+                x.drag = .{ .pan = .{ .mx = x.mx, .my = x.my, .x = d.pan_x, .y = d.pan_y } };
+                return;
+            }
             const font = gfx.pageFont(x.set.font);
             return x.beginNew(l, p.x, onRule(l, p.y + font.usualSize() * 0.3));
         }
@@ -1974,6 +2115,14 @@ const App = struct {
         switch (x.drag) {
             .none => {},
             .field => if (x.focus) |i| x.fields[i].moveTo(try x.fieldHit(i), true),
+            .pan => |*g| if (x.doc) |d| {
+                if (@abs(x.mx - g.mx) + @abs(x.my - g.my) > 5) g.moved = true;
+                if (g.moved) {
+                    d.pan_x = g.x;
+                    d.pan_y = g.y;
+                    x.pan(g.mx - x.mx, g.my - x.my);
+                }
+            },
             .select => if (x.doc) |d| if (d.typing) |*ty| if (x.leaf(ty.page_id)) |l| ty.edit.moveTo(try x.typingHit(ty, l), true),
             .text => |g| if (x.doc) |d| if (d.typing) |*ty| if (x.leaf(ty.page_id)) |l| {
                 const p = l.toPage(x.mx, x.my);
@@ -1998,15 +2147,26 @@ const App = struct {
         x.drag = .none;
         x.pressed = null;
         if (drag == .text) return x.typed();
+        // Pressed and let go in the same place of a maximized canvas: that is where to type
+        if (drag == .pan and !drag.pan.moved) if (x.fullLeaf()) |l| {
+            const p = l.toPage(x.mx, x.my);
+            try x.beginNew(l, p.x, p.y + gfx.pageFont(x.set.font).usualSize() * 0.3);
+        };
         if (drag != .none) return x.repaint();
         const z = pressed orelse return;
         if (z.r.has(x.mx, x.my)) try x.do(z.action);
     }
 
+    fn panWheel(x: *App, delta: f32, sideways: bool) void {
+        if (sideways) x.pan(-delta, 0) else x.pan(0, -delta);
+        x.repaint();
+    }
+
     fn wheel(x: *App, delta: f32, ctrl: bool, sideways: bool) void {
         if (x.dialog != .none) return;
         if (x.doc) |d| {
-            if (sideways) d.side_shift -= delta else if (ctrl) x.zoomBy(if (delta > 0) 1.1 else 1.0 / 1.1, x.my) else if (x.mx < x.sideWidth()) d.side_scroll -= delta else d.scroll = @max(0, d.scroll - delta);
+            if (x.fullLeaf() != null and !ctrl) return x.panWheel(delta, sideways);
+            if (sideways) d.side_shift -= delta else if (ctrl) x.zoomBy(if (delta > 0) 1.1 else 1.0 / 1.1, x.mx, x.my) else if (x.mx < x.sideWidth()) d.side_scroll -= delta else d.scroll = @max(0, d.scroll - delta);
         } else x.lib_scroll = @max(0, x.lib_scroll - delta);
         x.repaint();
     }
@@ -2059,7 +2219,7 @@ const App = struct {
             },
             c.VK_OEM_PLUS, c.VK_ADD => return x.do(.{ .zoom = 1.15 }),
             c.VK_OEM_MINUS, c.VK_SUBTRACT => return x.do(.{ .zoom = 1.0 / 1.15 }),
-            '0' => return x.do(.{ .zoom = 1 / x.set.zoom }),
+            '0' => return x.do(.{ .zoom = 1 / x.zoom() }),
             'V' => {
                 const pasted = try x.clipboard(a) orelse return;
                 if (x.target() == null) if (x.doc != null) try x.beginBelow() else return;
@@ -2073,7 +2233,7 @@ const App = struct {
                 try x.fields[0].set("");
                 x.focus = null;
             } else if (x.doc) |d| {
-                if (d.typing != null) x.endTyping() else x.closeNote();
+                if (d.typing != null) x.endTyping() else if (x.fullLeaf() != null) x.leaveFull() else x.closeNote();
             }
             return x.repaint();
         }
@@ -2085,6 +2245,16 @@ const App = struct {
         if (k == c.VK_F5) return x.work.add(.sync);
         const e = x.target() orelse {
             const page = x.vh - bar_h - 60;
+            if (x.fullLeaf() != null and x.dialog == .none) switch (k) {
+                c.VK_HOME => {
+                    x.wholeCanvas();
+                    return x.repaint();
+                },
+                c.VK_END => return,
+                c.VK_LEFT => return x.panWheel(60, true),
+                c.VK_RIGHT => return x.panWheel(-60, true),
+                else => {},
+            };
             switch (k) {
                 c.VK_NEXT => x.wheel(-page, false, false),
                 c.VK_PRIOR => x.wheel(page, false, false),

@@ -80,8 +80,10 @@ fn shapeBox(s: model.Shape) Rect {
     return .{ .x = @min(s.left, s.right), .y = @min(s.top, s.bottom), .w = @abs(s.right - s.left), .h = @abs(s.bottom - s.top) };
 }
 
-pub fn background(v: Canvas, r: Rect, template: []const u8, p: Paper, unlimited: bool) void {
-    v.fill(r, p.bg);
+pub fn background(v: Canvas, shown: Rect, template: []const u8, p: Paper, unlimited: bool) void {
+    v.fill(shown, p.bg);
+    // Lines on an edge belong to the part on the other side of it as well
+    const r = if (unlimited) shown.inset(-6) else shown;
     const right = r.x + r.w;
     const bottom = r.y + r.h;
     const many = @max(r.w, r.h);
@@ -115,9 +117,9 @@ pub fn page(v: Canvas, view: Rect, size: model.Size, template: []const u8, paper
     const rainbow = rainbowBrush(v, p.dark);
     defer if (rainbow) |r| gfx.release(r);
     for (content.images) |img| image(v, img);
-    for (content.strokes) |s| if (eql(u8, s.tool, "HIGHLIGHTER")) stroke(v, s, rainbow);
+    for (content.strokes) |s| if (eql(u8, s.tool, "HIGHLIGHTER") and near(s, view)) stroke(v, s, rainbow);
     for (content.shapes) |s| shape(v, s);
-    for (content.strokes) |s| if (!eql(u8, s.tool, "HIGHLIGHTER")) stroke(v, s, rainbow);
+    for (content.strokes) |s| if (!eql(u8, s.tool, "HIGHLIGHTER") and near(s, view)) stroke(v, s, rainbow);
     for (content.texts) |t| {
         if (hide) |h| if (eql(u8, h, t.id)) continue;
         text(v, t, rainbow);
@@ -150,6 +152,22 @@ pub fn rainbowBrush(v: Canvas, dark: bool) ?*c.ID2D1Brush {
     var out: *c.ID2D1LinearGradientBrush = undefined;
     if (f.CreateLinearGradientBrush.?(v.rt, &props, null, list, @ptrCast(&out)) < 0) return null;
     return @ptrCast(out);
+}
+
+/// Whether any of it can be in this part of the page.
+fn near(s: model.Stroke, view: Rect) bool {
+    var x0: f32 = std.math.floatMax(f32);
+    var y0 = x0;
+    var x1 = -x0;
+    var y1 = -x0;
+    for (s.points) |p| {
+        x0 = @min(x0, p.x);
+        y0 = @min(y0, p.y);
+        x1 = @max(x1, p.x);
+        y1 = @max(y1, p.y);
+    }
+    const m = s.width * 3 + 8;
+    return x1 + m >= view.x and y1 + m >= view.y and x0 - m <= view.x + view.w and y0 - m <= view.y + view.h;
 }
 
 fn stroke(v: Canvas, s: model.Stroke, rainbow: ?*c.ID2D1Brush) void {

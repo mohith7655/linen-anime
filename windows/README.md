@@ -7,6 +7,7 @@ The notes from the tablet on a PC, to read and to add to by typing. It is one `.
 - Shows notebooks, single-page notes and drawing canvases with their ink, text, shapes and pictures, in chapters and for every profile.
 - **Typing**: click anywhere on a page and type. Without a click, typing goes on below what is there. Click a text to change it. Long lines break by themselves, and a full page continues on the next one.
 - Font, size, bold and the inks of the tablet, for new text or for the one that is open. The arrows beside a text move it.
+- **Unlimited canvas**: "Add canvas" beside the pages adds one, and "Maximize" above it gives it the whole window. There a click is where to type, dragging or scrolling moves it in every direction, and Ctrl with the wheel zooms.
 - New notebooks, notes, canvases and pages, renaming, deleting, search in titles and first lines, light and dark.
 - Works without internet. Everything is saved about a second after typing stops and uploaded a little later. What was changed elsewhere is fetched at the start, when the window comes to the front, and once a minute.
 - A page that was changed in two places at once is kept twice, as on the tablet.
@@ -21,8 +22,9 @@ It does not draw: there is no pen, eraser or lasso, and no PDF export.
 | Ctrl+B | Bold |
 | Ctrl + mouse wheel, Ctrl+0 | Zoom, back to 100% |
 | Shift + mouse wheel | Sideways |
+| Home | On a maximized canvas: show everything |
 | F5 | Sync now |
-| Esc | Close the text, then the note |
+| Esc | Close the text, then the maximized canvas, then the note |
 
 ## Signing in
 
